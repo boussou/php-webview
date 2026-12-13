@@ -1,0 +1,42 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>proc_open worker demo</title>
+<style>
+  body { font-family: sans-serif; margin: 2em; }
+  #status { font-size: 1.2em; padding: 10px; background: #eef; border-radius: 6px; }
+  #bar { height: 14px; background: #ddd; border-radius: 7px; margin: 10px 0; }
+  #fill { height: 100%; width: 0%; background: #4a4; border-radius: 7px; transition: width .2s; }
+  #log { background: #111; color: #8f8; padding: 10px; border-radius: 6px; min-height: 3em; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>proc_open worker demo</h1>
+<p>The PHP parent process runs a worker child (<code>worker.php</code>) and
+forwards its output here through the GTK main loop — the window stays fully
+responsive while the worker computes.</p>
+
+<div id="status">waiting for worker...</div>
+<div id="bar"><div id="fill"></div></div>
+<pre id="log"></pre>
+
+<script>
+// Called by PHP via webview_eval() for every line the worker produces.
+function onWorkerEvent(jsonLine) {
+  var d;
+  try { d = JSON.parse(jsonLine); } catch (e) { return; }
+  var log = document.getElementById('log');
+  if (d.type === 'progress') {
+    document.getElementById('status').textContent = d.pct + '% — ' + d.msg;
+    document.getElementById('fill').style.width = d.pct + '%';
+    log.textContent += '[progress] ' + d.msg + '\n';
+  } else if (d.type === 'done') {
+    document.getElementById('status').textContent = 'DONE: ' + d.result;
+    document.getElementById('fill').style.width = '100%';
+    log.textContent += '[done] ' + d.result + '\n';
+  }
+}
+</script>
+</body>
+</html>

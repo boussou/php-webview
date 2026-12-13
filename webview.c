@@ -7,6 +7,7 @@
 #include <limits.h>
 #include <string.h>
 #include <sys/time.h>
+#include <sys/stat.h>
 #include "php.h"
 #include "php_ini.h"
 #include "php_webview.h"
@@ -30,14 +31,20 @@ char *timerCbFnStr = NULL;
 int timer_interval_ms = 0;
 long last_timer_call = 0;
 
-/* Reentrancy guard for webview_eval(). A JS->PHP script message can arrive
- * while an eval is still pumping the GTK main loop (webview.h spins on
- * w->priv.js_busy); a nested eval would clobber that flag. Nested calls
- * are queued and flushed by the outermost one. */
-static char **eval_pending = NULL;
-static int eval_pending_len = 0;
-static int eval_pending_cap = 0;
-static int eval_depth = 0;
+/* --- stream watch registry (webview_watch / webview_unwatch) -----------
+ * Each entry owns a heap-allocated record so the registry array can be
+ * realloc'd without invalidating the gpointer handed to GLib. */
+typedef struct {
+  int fd;
+  GIOChannel *io;
+  guint watch_id;
+  char *cb;
+  guint last_cond;
+} webview_watch_t;
+
+static webview_watch_t **watches = NULL;
+static int watches_len = 0;
+static int watches_cap = 0;
 
 void my_cb(struct webview *w, const char *arg);
 void timer_cb();
@@ -47,6 +54,8 @@ long get_current_time_ms();
 PHP_FUNCTION(webview);
 PHP_FUNCTION(webview_eval);
 PHP_FUNCTION(webview_set_timer);
+PHP_FUNCTION(webview_watch);
+PHP_FUNCTION(webview_unwatch);
 
 struct webview wv = {
     .title = "Webview on PHP",
@@ -58,38 +67,69 @@ struct webview wv = {
     .external_invoke_cb = NULL,
 };
 
-/* Serialize every JS evaluation against the shared global `wv`. */
+/* Evaluate JS in the page — fire-and-forget (async).
+ *
+ * We deliberately do NOT spin the GTK main context waiting for the
+ * completion callback the way webview.h's webview_eval() does. This
+ * function runs inside main-loop source callbacks (JS->PHP bridge,
+ * timers, IO watches); spinning there deadlocks whenever another
+ * source becomes dispatchable during the spin (e.g. a second pipe
+ * watch reporting HUP while an eval is in flight): the recursive
+ * dispatch swallows the eval completion, js_busy stays set forever
+ * and the loop stalls. WebKit queues evaluate_javascript() calls in
+ * order, so async execution preserves the semantics we need. */
 static void php_webview_eval(const char *js) {
   if (!wv_running) {
     php_error_docref(NULL, E_WARNING,
                      "webview_eval(): no webview running (call webview() first)");
     return;
   }
-  if (eval_depth > 0) {
-    /* Reentrant call: queue it, the outermost call will flush. */
-    if (eval_pending_len == eval_pending_cap) {
-      eval_pending_cap = eval_pending_cap ? eval_pending_cap * 2 : 8;
-      eval_pending = (char **)erealloc(eval_pending,
-                                       eval_pending_cap * sizeof(char *));
+#if defined(WEBVIEW_GTK)
+  if (wv.priv.webview != NULL) {
+    /* Bounded wait for the page to finish loading (load events make
+     * progress) so the script runs in the final document, not in the
+     * initial one that is about to be navigated away. */
+    while (wv.priv.ready == 0) {
+      g_main_context_iteration(NULL, TRUE);
     }
-    eval_pending[eval_pending_len++] = estrdup(js);
+#if WEBKIT_CHECK_VERSION(2, 40, 0)
+    webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(wv.priv.webview), js, -1,
+                                        NULL, NULL, NULL, NULL, NULL);
+#else
+    webkit_web_view_run_javascript(WEBKIT_WEB_VIEW(wv.priv.webview), js,
+                                   NULL, NULL, NULL);
+#endif
     return;
   }
-  eval_depth = 1;
+#endif
   webview_eval(&wv, js);
-  while (eval_pending_len > 0) {
-    char *next = eval_pending[0];
-    eval_pending_len--;
-    memmove(eval_pending, eval_pending + 1, eval_pending_len * sizeof(char *));
-    webview_eval(&wv, next);
-    efree(next);
-  }
-  eval_depth = 0;
 }
 
 PHP_MINIT_FUNCTION(webview)
 {
   wv_debug = getenv("WEBVIEW_DEBUG") ? 1 : 0;
+  return SUCCESS;
+}
+
+PHP_MSHUTDOWN_FUNCTION(webview)
+{
+  int i;
+  for (i = 0; i < watches_len; i++) {
+    webview_watch_t *wt = watches[i];
+    if (wt->watch_id) {
+      g_source_remove(wt->watch_id);
+    }
+    /* close_on_unref is FALSE: the fd belongs to PHP, never close it here */
+    g_io_channel_unref(wt->io);
+    efree(wt->cb);
+    efree(wt);
+  }
+  watches_len = 0;
+  if (watches != NULL) {
+    efree(watches);
+    watches = NULL;
+  }
+  watches_cap = 0;
   return SUCCESS;
 }
 
@@ -108,10 +148,21 @@ ZEND_BEGIN_ARG_INFO(arginfo_webview_set_timer, 0)
   ZEND_ARG_INFO(0, interval_ms)
 ZEND_END_ARG_INFO()
 
+ZEND_BEGIN_ARG_INFO(arginfo_webview_watch, 0)
+  ZEND_ARG_INFO(0, stream)
+  ZEND_ARG_INFO(0, callback)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_INFO(arginfo_webview_unwatch, 0)
+  ZEND_ARG_INFO(0, stream)
+ZEND_END_ARG_INFO()
+
 static zend_function_entry webview_functions[] = {
     PHP_FE(webview, arginfo_webview)
     PHP_FE(webview_eval, arginfo_webview_eval)
     PHP_FE(webview_set_timer, arginfo_webview_set_timer)
+    PHP_FE(webview_watch, arginfo_webview_watch)
+    PHP_FE(webview_unwatch, arginfo_webview_unwatch)
     PHP_FE_END
 };
 
@@ -122,7 +173,7 @@ zend_module_entry webview_module_entry = {
     PHP_WEBVIEW_EXTNAME,
     webview_functions,
     PHP_MINIT(webview),
-    NULL,
+    PHP_MSHUTDOWN(webview),
     NULL,
     NULL,
     NULL,
@@ -135,6 +186,33 @@ zend_module_entry webview_module_entry = {
 #ifdef COMPILE_DL_WEBVIEW
 ZEND_GET_MODULE(webview)
 #endif
+
+/* Shared setup for webview(): keep private NUL-terminated
+ * copies of the arguments (struct webview holds plain char* pointers and
+ * must never reference zval buffers) and wire the JS->PHP callback. */
+static void wv_setup(const char *url, const char *cb, const char *title) {
+  if (url_alloc != NULL) {
+    efree(url_alloc);
+  }
+  url_alloc = estrdup(url);
+  wv.url = url_alloc;
+
+  if (title != NULL) {
+    if (title_alloc != NULL) {
+      efree(title_alloc);
+    }
+    title_alloc = estrdup(title);
+    wv.title = title_alloc;
+  }
+
+  if (cbFnName != NULL) {
+    efree(cbFnName);
+  }
+  cbFnName = estrdup(cb);
+
+  /* Set the callback function for JavaScript-to-PHP communication */
+  wv.external_invoke_cb = my_cb;
+}
 
 PHP_FUNCTION(webview)
 {
@@ -180,38 +258,19 @@ PHP_FUNCTION(webview)
   }
 #endif
 
-  /* Keep private copies: wv.url / wv.title are plain pointers and must
-   * not reference zval buffers owned by the VM. */
-  if (url_alloc != NULL) {
-    efree(url_alloc);
+  wv_setup(url, cb, title);
+
+  if (webview_init(&wv) != 0) {
+    php_error_docref(NULL, E_WARNING,
+                     "webview(): failed to initialize the webview window");
+    RETURN_FALSE;
   }
-  url_alloc = estrdup(url);
-  wv.url = url_alloc;
-
-  if (title != NULL) {
-    if (title_alloc != NULL) {
-      efree(title_alloc);
-    }
-    title_alloc = estrdup(title);
-    wv.title = title_alloc;
-  }
-
-  if (cbFnName != NULL) {
-    efree(cbFnName);
-  }
-  cbFnName = estrdup(cb);
-
-  /* Set the callback function for JavaScript-to-PHP communication */
-  wv.external_invoke_cb = my_cb;
-
-  int blocking = 1;
-
-  /* Create webview window using the provided options */
-  webview_init(&wv);
   wv_running = 1;
 
   // To change window title
   //webview_set_title(&wv, "New title");
+
+  int blocking = 1;
 
   // Main app loop, can be either blocking or non-blocking
   //Exit Control: It returns non-zero to exit the loop
@@ -440,4 +499,218 @@ PHP_FUNCTION(webview_set_timer)
   }
 
   RETURN_TRUE;
+}
+
+/* --- webview_watch / webview_unwatch ------------------------------------
+ * Wake the GTK main loop when a PHP stream (typically a proc_open() pipe
+ * from a worker process) becomes readable, so PHP code can react without
+ * polling. The callback runs in the main-loop context, exactly like the
+ * JS->PHP bridge (my_cb), so calling PHP userland from it is safe.
+ *
+ *   $proc = proc_open(['php74', 'worker.php'], [1 => ['pipe','w']], $pipes);
+ *   stream_set_blocking($pipes[1], false);
+ *   webview_watch($pipes[1], 'on_worker_data');
+ *
+ * The callback receives two arguments:
+ *   $cond — normalized condition bitmask (stable across glib versions;
+ *           note glib >= 2.90 redefined GIOCondition as raw poll bits,
+ *           so the extension normalizes before calling PHP):
+ *           readable=1, prior=2, error=4, hangup/EOF=8, nval=16.
+ *   $fd   — the underlying file descriptor of the watched stream.
+ * Repeated notifications of the same non-readable state (e.g. EOF/HUP)
+ * are suppressed; readable events always fire.
+ */
+
+static gboolean webview_io_watch_cb(GIOChannel *source, GIOCondition condition,
+                                    gpointer data) {
+  webview_watch_t *wt = (webview_watch_t *)data;
+  char *cb;
+
+  (void)source;
+
+  if (wv_debug) {
+    struct stat st;
+    int valid = (fstat(wt->fd, &st) == 0);
+    fprintf(stderr, "[watch] fd=%d cond=%u open=%d\n",
+            wt->fd, (unsigned)condition, valid);
+  }
+
+  /* Suppress repeats of the same non-readable condition. */
+  if (condition == wt->last_cond && !(condition & G_IO_IN)) {
+    return TRUE;
+  }
+  wt->last_cond = (guint)condition;
+
+  /* Normalize to stable PHP-side bits: glib >= 2.90 redefined GIOCondition
+   * as raw poll bits (G_IO_HUP=16, G_IO_ERR=8, ...), older glib used
+   * 8/4/16. Extract with glib's own enums and pass fixed values:
+   *   readable=1, prior=2, error=4, hangup=8, nval=16 */
+  long php_cond = 0;
+  if (condition & G_IO_IN)   php_cond |= 1;
+  if (condition & G_IO_PRI)  php_cond |= 2;
+  if (condition & G_IO_ERR)  php_cond |= 4;
+  if (condition & G_IO_HUP)  php_cond |= 8;
+  if (condition & G_IO_NVAL) php_cond |= 16;
+
+  /* Copy what we need: the PHP callback may unwatch (freeing wt) while
+   * we are inside call_user_function, so never touch wt afterwards. */
+  cb = wt->cb;
+
+  zval retval;
+  zval function_name;
+#if PHP_MAJOR_VERSION >= 7
+  ZVAL_STRING(&function_name, cb);
+  zval params[2];
+  ZVAL_LONG(&params[0], php_cond);
+  ZVAL_LONG(&params[1], (long)wt->fd);
+  if (call_user_function(CG(function_table), NULL,
+        &function_name, &retval, 2, params TSRMLS_CC) == SUCCESS) {
+#else
+  INIT_ZVAL(function_name);
+  ZVAL_STRING(&function_name, cb, 1);
+  zval p1;
+  zval p2;
+  INIT_ZVAL(p1);
+  ZVAL_LONG(&p1, php_cond);
+  INIT_ZVAL(p2);
+  ZVAL_LONG(&p2, (long)wt->fd);
+  zval *param_array[2];
+  param_array[0] = &p1;
+  param_array[1] = &p2;
+  if (call_user_function(CG(function_table), NULL,
+        &function_name, &retval, 2, param_array TSRMLS_CC) == SUCCESS) {
+#endif
+    zval_dtor(&retval);
+  }
+  zval_dtor(&function_name);
+  return TRUE; /* keep watching until webview_unwatch()/shutdown */
+}
+
+PHP_FUNCTION(webview_watch)
+{
+#if PHP_MAJOR_VERSION >= 7
+  zval *stream_zval = NULL;
+  char *cb = NULL;
+  size_t cb_len = 0;
+
+  ZEND_PARSE_PARAMETERS_START(2, 2)
+    Z_PARAM_RESOURCE(stream_zval)
+    Z_PARAM_STRING(cb, cb_len)
+  ZEND_PARSE_PARAMETERS_END();
+#else
+  zval *stream_zval = NULL;
+  zval *cbStr = NULL;
+  char *cb = NULL;
+
+  if (zend_parse_parameters(ZEND_NUM_ARGS() TSRMLS_CC, "rz",
+        &stream_zval, &cbStr) == FAILURE) {
+    RETURN_FALSE; /* zend_parse_parameters already reported the error */
+  }
+  if (Z_TYPE_P(cbStr) != IS_STRING) {
+    php_error_docref(NULL, E_WARNING,
+                     "webview_watch(): callback must be a string");
+    RETURN_FALSE;
+  }
+  cb = Z_STRVAL_P(cbStr);
+#endif
+
+  php_stream *stream = NULL;
+  php_stream_from_zval(stream, stream_zval); /* warns + RETURN_FALSE if not a stream */
+
+  int fd = -1;
+  if (php_stream_cast(stream, PHP_STREAM_AS_FD, (void **)&fd, 0) != SUCCESS || fd < 0) {
+    php_error_docref(NULL, E_WARNING,
+                     "webview_watch(): stream has no underlying file descriptor");
+    RETURN_FALSE;
+  }
+
+  GIOChannel *io = g_io_channel_unix_new(fd);
+  if (io == NULL) {
+    php_error_docref(NULL, E_WARNING,
+                     "webview_watch(): cannot create IO channel for fd %d", fd);
+    RETURN_FALSE;
+  }
+  /* The fd belongs to PHP: never let GLib close it. */
+  g_io_channel_set_close_on_unref(io, FALSE);
+
+  if (watches_len == watches_cap) {
+    watches_cap = watches_cap ? watches_cap * 2 : 4;
+    watches = (webview_watch_t **)erealloc(watches,
+                                           watches_cap * sizeof(webview_watch_t *));
+  }
+  webview_watch_t *wt = (webview_watch_t *)emalloc(sizeof(webview_watch_t));
+  wt->fd = fd;
+  wt->io = io;
+  wt->watch_id = 0;
+  wt->cb = estrdup(cb);
+  wt->last_cond = 0;
+
+  guint watch_id = g_io_add_watch(io, G_IO_IN | G_IO_PRI | G_IO_ERR | G_IO_HUP,
+                                  webview_io_watch_cb, wt);
+  if (watch_id == 0) {
+    g_io_channel_unref(io);
+    efree(wt->cb);
+    efree(wt);
+    php_error_docref(NULL, E_WARNING,
+                     "webview_watch(): failed to add IO watch on fd %d", fd);
+    RETURN_FALSE;
+  }
+  wt->watch_id = watch_id;
+  watches[watches_len++] = wt;
+
+  if (wv_debug) {
+    fprintf(stderr, "[watch] registered fd=%d cb=%s\n", fd, cb);
+  }
+
+  RETURN_TRUE;
+}
+
+PHP_FUNCTION(webview_unwatch)
+{
+#if PHP_MAJOR_VERSION >= 7
+  zval *stream_zval = NULL;
+
+  ZEND_PARSE_PARAMETERS_START(1, 1)
+    Z_PARAM_RESOURCE(stream_zval)
+  ZEND_PARSE_PARAMETERS_END();
+#else
+  zval *stream_zval = NULL;
+
+  if (zend_parse_parameters(ZEND_NUM_ARGS() TSRMLS_CC, "r",
+        &stream_zval) == FAILURE) {
+    RETURN_FALSE;
+  }
+#endif
+
+  php_stream *stream = NULL;
+  php_stream_from_zval(stream, stream_zval);
+
+  int fd = -1;
+  if (php_stream_cast(stream, PHP_STREAM_AS_FD, (void **)&fd, 0) != SUCCESS || fd < 0) {
+    php_error_docref(NULL, E_WARNING,
+                     "webview_unwatch(): stream has no underlying file descriptor");
+    RETURN_FALSE;
+  }
+
+  int i;
+  for (i = 0; i < watches_len; i++) {
+    webview_watch_t *wt = watches[i];
+    if (wt->fd == fd) {
+      if (wt->watch_id) {
+        g_source_remove(wt->watch_id);
+        wt->watch_id = 0;
+      }
+      g_io_channel_unref(wt->io);
+      efree(wt->cb);
+      efree(wt);
+      watches_len--;
+      memmove(&watches[i], &watches[i + 1],
+              (watches_len - i) * sizeof(webview_watch_t *));
+      RETURN_TRUE;
+    }
+  }
+
+  php_error_docref(NULL, E_WARNING,
+                   "webview_unwatch(): no watch registered for fd %d", fd);
+  RETURN_FALSE;
 }
