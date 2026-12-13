@@ -1,33 +1,95 @@
 <?php
 /*
- * worker.php — child process for worker_demo.php (started via proc_open).
+ * worker.php — long-lived worker for worker_demo.php.
  *
- * Simulates heavy work in chunks and streams one JSON object per line to
- * stdout. The parent watches the pipe with webview_watch() and forwards
- * each line to the page, so the GTK loop is never blocked.
+ * Protocol (one JSON object per line, in both directions):
  *
- * Protocol: one JSON object per line, e.g.
- *   {"type":"progress","step":1,"total":5,"pct":20,"msg":"..."}
- *   {"type":"done","result":"..."}
+ *   parent -> worker (stdin):
+ *     {"action":"job","total":5}   run a job (progress streamed back)
+ *     {"action":"ping"}            liveness check -> {"type":"pong"}
+ *     {"action":"quit"}            graceful shutdown  -> {"type":"bye"}
+ *
+ *   worker -> parent (stdout):
+ *     {"type":"ready","pid":N}     emitted once at startup
+ *     {"type":"progress","step":i,"total":n,"pct":p,"msg":"..."}
+ *     {"type":"result","msg":"..."}        job finished
+ *     {"type":"pong"} / {"type":"bye"} / {"type":"error","msg":"..."}
+ *     {"type":"aborted","msg":"..."}       parent died mid-job
+ *     {"type":"exiting","pid":N}           emitted right before exit
+ *
+ * Lifecycle — the worker never outlives its parent by more than a moment:
+ *  - the idle "sleep" is a blocking fgets(STDIN): zero CPU, wakes exactly
+ *    on message (strictly better than a sleep-poll loop);
+ *  - when the parent dies for ANY reason (clean exit, crash, SIGKILL), the
+ *    parent's end of the stdin pipe closes -> fgets() returns EOF -> exit;
+ *  - {"action":"quit"} gives a graceful shutdown when the window closes;
+ *  - during jobs, posix_getppid() is re-checked: if we were reparented
+ *    (parent died in a way that left stdin open), the job aborts.
  */
 
-$total = 5;
-
-for ($i = 1; $i <= $total; $i++) {
-    usleep(700000); // pretend this is expensive computation / IO
-    $pct = (int)round($i * 100 / $total);
-    fwrite(STDOUT, json_encode([
-        'type'  => 'progress',
-        'step'  => $i,
-        'total' => $total,
-        'pct'   => $pct,
-        'msg'   => "chunk $i/$total processed",
-    ]) . "\n");
+function emit(array $msg) {
+    fwrite(STDOUT, json_encode($msg) . "\n");
     fflush(STDOUT);
 }
 
-fwrite(STDOUT, json_encode([
-    'type'   => 'done',
-    'result' => 'all chunks processed',
-]) . "\n");
-fflush(STDOUT);
+function parent_alive($orig_ppid) {
+    return function_exists('posix_getppid') && posix_getppid() === $orig_ppid;
+}
+
+$ppid = function_exists('posix_getppid') ? posix_getppid() : 0;
+emit(['type' => 'ready', 'pid' => getmypid(), 'ppid' => $ppid]);
+
+$quit = false;
+while (!$quit) {
+    /* Blocking read = the "sleep": no CPU, wakes exactly on a message. */
+    $line = fgets(STDIN);
+    if ($line === false || $line === '') {
+        break; /* EOF: parent gone or closed stdin */
+    }
+    $line = trim($line);
+    if ($line === '') {
+        continue;
+    }
+    $cmd = json_decode($line, true);
+    if (!is_array($cmd) || !isset($cmd['action'])) {
+        emit(['type' => 'error', 'msg' => "malformed command: $line"]);
+        continue;
+    }
+
+    switch ($cmd['action']) {
+        case 'job':
+            $total = isset($cmd['total']) ? max(1, (int)$cmd['total']) : 5;
+            $aborted = false;
+            for ($i = 1; $i <= $total; $i++) {
+                if (!parent_alive($ppid)) {
+                    emit(['type' => 'aborted', 'msg' => 'parent died mid-job']);
+                    $aborted = true;
+                    break;
+                }
+                usleep(700000); /* pretend: expensive computation / IO */
+                emit(['type'    => 'progress',
+                      'step'    => $i,
+                      'total'   => $total,
+                      'pct'     => (int)round($i * 100 / $total),
+                      'msg'     => "chunk $i/$total processed"]);
+            }
+            if (!$aborted) {
+                emit(['type' => 'result', 'msg' => 'all chunks processed']);
+            }
+            break;
+
+        case 'ping':
+            emit(['type' => 'pong']);
+            break;
+
+        case 'quit':
+            emit(['type' => 'bye']);
+            $quit = true;
+            break;
+
+        default:
+            emit(['type' => 'error', 'msg' => 'unknown action: ' . $cmd['action']]);
+    }
+}
+
+emit(['type' => 'exiting', 'pid' => getmypid()]);

@@ -2,39 +2,100 @@
 <html>
 <head>
 <meta charset="utf-8">
-<title>proc_open worker demo</title>
+<title>persistent worker demo</title>
 <style>
   body { font-family: sans-serif; margin: 2em; }
   #status { font-size: 1.2em; padding: 10px; background: #eef; border-radius: 6px; }
   #bar { height: 14px; background: #ddd; border-radius: 7px; margin: 10px 0; }
   #fill { height: 100%; width: 0%; background: #4a4; border-radius: 7px; transition: width .2s; }
-  #log { background: #111; color: #8f8; padding: 10px; border-radius: 6px; min-height: 3em; white-space: pre-wrap; }
+  button { font-size: 1em; padding: 8px 18px; margin: 6px 0; border-radius: 6px;
+           border: 1px solid #888; background: #fafafa; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  #log { background: #111; color: #8f8; padding: 10px; border-radius: 6px;
+         min-height: 3em; white-space: pre-wrap; }
 </style>
 </head>
 <body>
-<h1>proc_open worker demo</h1>
-<p>The PHP parent process runs a worker child (<code>worker.php</code>) and
-forwards its output here through the GTK main loop — the window stays fully
-responsive while the worker computes.</p>
+<h1>Persistent worker demo</h1>
+<p>The worker process stays alive for the whole lifetime of this window.
+Jobs are dispatched over a JSON-line protocol: the button below sends
+<span code>{"action":"job"}</span> through the JS→PHP bridge, the worker
+streams progress back, and closing the window sends
+<span code>{"action":"quit"}</span>.</p>
 
-<div id="status">waiting for worker...</div>
+<div id="status">worker starting...</div>
 <div id="bar"><div id="fill"></div></div>
+<button id="startBtn" onclick="startJob()" disabled>Start job</button>
+<button onclick="pingWorker()">Ping worker</button>
 <pre id="log"></pre>
 
 <script>
-// Called by PHP via webview_eval() for every line the worker produces.
+function log(line) {
+  document.getElementById('log').textContent += line + '\n';
+}
+
+function startJob() {
+  if (!window.external || !window.external.invoke) {
+    log('[js] bridge not ready');
+    return;
+  }
+  window.external.invoke(JSON.stringify({ action: 'job', total: 5 }));
+  log('[js] job dispatched');
+}
+
+function pingWorker() {
+  if (!window.external || !window.external.invoke) { return; }
+  window.external.invoke(JSON.stringify({ action: 'ping' }));
+  log('[js] ping sent');
+}
+
+/* Called by PHP via webview_eval() for every line the worker produces. */
 function onWorkerEvent(jsonLine) {
   var d;
   try { d = JSON.parse(jsonLine); } catch (e) { return; }
-  var log = document.getElementById('log');
-  if (d.type === 'progress') {
-    document.getElementById('status').textContent = d.pct + '% — ' + d.msg;
-    document.getElementById('fill').style.width = d.pct + '%';
-    log.textContent += '[progress] ' + d.msg + '\n';
-  } else if (d.type === 'done') {
-    document.getElementById('status').textContent = 'DONE: ' + d.result;
-    document.getElementById('fill').style.width = '100%';
-    log.textContent += '[done] ' + d.result + '\n';
+  var status = document.getElementById('status');
+  var btn = document.getElementById('startBtn');
+
+  switch (d.type) {
+    case 'ready':
+      status.textContent = 'worker #' + d.pid + ' ready — start a job';
+      btn.disabled = false;
+      log('[worker] ready (pid ' + d.pid + ')');
+      break;
+    case 'progress':
+      status.textContent = d.pct + '% — ' + d.msg;
+      document.getElementById('fill').style.width = d.pct + '%';
+      log('[progress] ' + d.msg);
+      break;
+    case 'result':
+      status.textContent = 'DONE: ' + d.msg;
+      document.getElementById('fill').style.width = '100%';
+      log('[result] ' + d.msg);
+      break;
+    case 'pong':
+      log('[worker] pong');
+      break;
+    case 'bye':
+    case 'exiting':
+      status.textContent = 'worker exited';
+      btn.disabled = true;
+      log('[worker] exited');
+      break;
+    case 'aborted':
+      status.textContent = 'worker aborted: ' + d.msg;
+      log('[worker] aborted: ' + d.msg);
+      break;
+    case 'error':
+    case 'info':
+      status.textContent = (d.type === 'error' ? 'ERROR: ' : '') + d.msg;
+      log('[' + d.type + '] ' + d.msg);
+      break;
+  }
+
+  /* Echo every event back through the JS→PHP bridge so the terminal log
+   * proves the JS actually ran on the page (round-trip verification). */
+  if (window.external && window.external.invoke) {
+    window.external.invoke(JSON.stringify({ action: 'echo', type: d.type }));
   }
 }
 </script>

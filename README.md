@@ -49,18 +49,25 @@ Forking from a process that has X11, DBus, WebKit IPC sockets and GTK/C++ state 
 
 Swoole brings its own epoll-based event loop, but this extension already has *the* loop: the GTK main context. There is no supported way to interleave two loops in one process (`Swoole\Event::wait()` blocks), and building Swoole via pecl against a custom PHP build is a compatibility gamble for zero in-process benefit. Swoole fits **inside a worker child process** (coroutine pool for fan-out work), or if you restructure the app around a Swoole server with the webview as a thin client.
 
-## The approach taken: `proc_open()` + `webview_watch()`
+## The approach taken: persistent worker + `proc_open()` + `webview_watch()`
 
-The worker is a completely separate process started with `proc_open()` — it inherits no GUI state. The parent watches the worker's stdout pipe with `webview_watch()`, which registers a GLib IO watch (`g_io_add_watch`): the main loop wakes up **the instant** the worker writes. No polling interval, no signals, no event-loop conflict.
+The worker is a long-lived separate process started with `proc_open()` — it inherits no GUI state. The parent watches its stdout pipe with `webview_watch()` (a GLib IO watch, `g_io_add_watch`): the main loop wakes up **the instant** the worker writes. No polling interval, no signals, no event-loop conflict.
 
-Protocol: the worker writes one JSON object per line to stdout; the parent's callback drains the non-blocking pipe and forwards each line to the page:
+**Protocol** — one JSON object per line, in both directions:
+
+| direction | messages |
+|---|---|
+| parent → worker (stdin) | `{"action":"job","total":5}`, `{"action":"ping"}`, `{"action":"quit"}` |
+| worker → parent (stdout) | `{"type":"ready","pid":N}`, `{"type":"progress",...}`, `{"type":"result",...}`, `{"type":"pong"}`, `{"type":"bye"}`, `{"type":"exiting"}`, `{"type":"aborted"}` |
+
+The worker idles on a **blocking `fgets(STDIN)`** — that is its "sleep": zero CPU, and it wakes on the exact message instead of a polling interval.
 
 ```php
-// parent (worker_demo.php)
+// parent (worker_demo.php) — condensed
 $proc = proc_open([PHP_BINARY, __DIR__ . '/worker.php'],
-    [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
 stream_set_blocking($pipes[1], false);
-$P = $pipes; // shared with the callback below
+webview_watch($pipes[1], 'on_worker_stdout');   // wakes the loop on data
 
 function on_worker_stdout($cond, $fd) {
     global $P;
@@ -69,20 +76,37 @@ function on_worker_stdout($cond, $fd) {
     }
 }
 
-webview_watch($pipes[1], 'on_worker_stdout');
-webview("file://" . getcwd() . "/worker_demo.html", 'cb_from_webview', 'Worker Demo');
+send_to_worker(['action' => 'job', 'total' => 5]);   // via fwrite($P[0], ...)
+webview("file://" . getcwd() . "/worker_demo.html", 'cb_from_webview', 'Demo');
+// window closed → send_to_worker(['action' => 'quit']) → proc_close()
 ```
 
 ```php
-// worker (worker.php): heavy work, streamed as JSON lines
-foreach (chunks() as $chunk) {
-    doHeavyWork($chunk);                      // seconds, minutes — the UI never notices
-    fwrite(STDOUT, json_encode(['type' => 'progress', 'pct' => $pct]) . "\n");
-    fflush(STDOUT);
+// worker (worker.php)
+while (true) {
+    $cmd = json_decode(trim(fgets(STDIN)), true);   // blocks = sleeps, no CPU
+    if ($cmd === null) break;                        // EOF: parent is gone
+    if ($cmd['action'] === 'quit') break;
+    if ($cmd['action'] === 'job') {
+        foreach (chunks($cmd['total']) as $chunk) {
+            if (posix_getppid() !== $ppid) exit;     // orphaned: parent died
+            doHeavyWork($chunk);   // seconds, minutes — the UI never notices
+            fwrite(STDOUT, json_encode(['type' => 'progress', ...]) . "\n");
+            fflush(STDOUT);
+        }
+    }
 }
 ```
 
-Working example: `worker_demo.php` (parent), `worker.php` (worker), `worker_demo.html` (page with a progress bar). Run it with:
+**Lifecycle guarantees** — the worker lives exactly as long as the main script and the window:
+
+1. *Graceful*: closing the window makes `webview()` return → the parent sends `{"action":"quit"}` → the worker says `bye` and exits → `proc_close()` reaps it.
+2. *Parent dies any way at all* (clean exit, crash, even `SIGKILL`): the kernel closes the parent's end of the stdin pipe → the worker's blocking `fgets(STDIN)` gets EOF → the worker exits. It can never outlive its parent.
+3. *Orphan safety net*: during jobs the worker re-checks `posix_getppid()` — if it was reparented, the job aborts (`{"type":"aborted"}`) and the worker exits.
+4. *Worker dies unexpectedly*: the parent sees the stdout EOF/HUP without a farewell message and **respawns** it (capped at 5 restarts). Respawn is deferred to the `webview_set_timer()` pump so process/stream teardown always happens *outside* the main-loop dispatch.
+5. *Liveness (optional)*: the `ping`/`pong` action is implemented for heartbeat monitoring; a hung (not dead) worker is only detectable this way.
+
+Working example: `worker_demo.php` (parent), `worker.php` (worker), `worker_demo.html` (page with a progress bar, a **Start job** button that dispatches through the JS→PHP bridge, and a Ping button). Every worker event is echoed back through the bridge so the terminal log proves the JS ran. Run it with:
 
 ```sh
 php74 -n -d extension=json -d extension=$PWD/modules/webview.so -f worker_demo.php
