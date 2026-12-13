@@ -154,6 +154,11 @@ WEBVIEW_API int webview(const char *title, const char *url, int width,
                         int height, int resizable);
 
 WEBVIEW_API int webview_init(struct webview *w);
+
+//Exit Control: It returns w->priv.should_exit, which determines whether 
+// the application should continue running:
+// Returns 0 to continue the loop
+// Returns non-zero to exit the loop
 WEBVIEW_API int webview_loop(struct webview *w, int blocking);
 WEBVIEW_API int webview_eval(struct webview *w, const char *js);
 WEBVIEW_API int webview_inject_css(struct webview *w, const char *css);
@@ -171,6 +176,9 @@ WEBVIEW_API void webview_terminate(struct webview *w);
 WEBVIEW_API void webview_exit(struct webview *w);
 WEBVIEW_API void webview_debug(const char *format, ...);
 WEBVIEW_API void webview_print_log(const char *s);
+
+// Timer callback function (implemented in webview.c)
+extern void timer_cb();
 
 #ifdef WEBVIEW_IMPLEMENTATION
 #undef WEBVIEW_IMPLEMENTATION
@@ -250,6 +258,12 @@ static void external_message_received_cb(WebKitUserContentManager *m,
   if (w->external_invoke_cb == NULL) {
     return;
   }
+#if WEBKIT_CHECK_VERSION(2, 22, 0)
+  JSCValue *js_value = webkit_javascript_result_get_js_value(r);
+  char *s = jsc_value_to_string(js_value);
+  w->external_invoke_cb(w, s);
+  g_free(s);
+#else
   JSGlobalContextRef context = webkit_javascript_result_get_global_context(r);
   JSValueRef value = webkit_javascript_result_get_value(r);
   JSStringRef js = JSValueToStringCopy(context, value, NULL);
@@ -259,14 +273,29 @@ static void external_message_received_cb(WebKitUserContentManager *m,
   w->external_invoke_cb(w, s);
   JSStringRelease(js);
   g_free(s);
+#endif
 }
 
 static void webview_load_changed_cb(WebKitWebView *webview,
                                     WebKitLoadEvent event, gpointer arg) {
-  (void)webview;
   struct webview *w = (struct webview *)arg;
   if (event == WEBKIT_LOAD_FINISHED) {
     w->priv.ready = 1;
+	
+    // Inject JavaScript bridge after page is fully loaded
+#if WEBKIT_CHECK_VERSION(2, 40, 0)
+    webkit_web_view_evaluate_javascript(
+        WEBKIT_WEB_VIEW(webview),
+        "window.external={invoke:function(x){"
+        "window.webkit.messageHandlers.external.postMessage(x);}}",
+        -1, NULL, NULL, NULL, NULL, NULL);
+#else
+    webkit_web_view_run_javascript(
+        WEBKIT_WEB_VIEW(webview),
+        "window.external={invoke:function(x){"
+        "window.webkit.messageHandlers.external.postMessage(x);}}",
+        NULL, NULL, NULL);
+#endif
   }
 }
 
@@ -318,8 +347,23 @@ WEBVIEW_API int webview_init(struct webview *w) {
                    G_CALLBACK(external_message_received_cb), w);
 
   w->priv.webview = webkit_web_view_new_with_user_content_manager(m);
+  
+  // Configure WebKit settings to allow local file access
+  WebKitSettings *settings = webkit_web_view_get_settings(WEBKIT_WEB_VIEW(w->priv.webview));
+  webkit_settings_set_allow_file_access_from_file_urls(settings, TRUE);
+  webkit_settings_set_allow_universal_access_from_file_urls(settings, TRUE);
+  webkit_settings_set_auto_load_images(settings, TRUE);
+  //JavaScript properly enabled at start (not mandatory)
+  webkit_settings_set_enable_javascript(settings, TRUE);
+  webkit_settings_set_enable_smooth_scrolling(settings, TRUE);
+#if !WEBKIT_CHECK_VERSION(2, 32, 0)
+  webkit_settings_set_enable_accelerated_2d_canvas(settings, TRUE);
+#endif
+  webkit_settings_set_hardware_acceleration_policy(settings, WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS);
+  
   webkit_web_view_load_uri(WEBKIT_WEB_VIEW(w->priv.webview),
                            webview_check_url(w->url));
+  
   g_signal_connect(G_OBJECT(w->priv.webview), "load-changed",
                    G_CALLBACK(webview_load_changed_cb), w);
   gtk_container_add(GTK_CONTAINER(w->priv.scroller), w->priv.webview);
@@ -336,19 +380,31 @@ WEBVIEW_API int webview_init(struct webview *w) {
 
   gtk_widget_show_all(w->priv.window);
 
-  webkit_web_view_run_javascript(
-      WEBKIT_WEB_VIEW(w->priv.webview),
-      "window.external={invoke:function(x){"
-      "window.webkit.messageHandlers.external.postMessage(x);}}",
-      NULL, NULL, NULL);
-
   g_signal_connect(G_OBJECT(w->priv.window), "destroy",
                    G_CALLBACK(webview_destroy_cb), w);
   return 0;
 }
 
+//Exit Control: It returns w->priv.should_exit, which determines whether 
+// the application should continue running:
+// Returns 0 to continue the loop
+// Returns non-zero to exit the loop
 WEBVIEW_API int webview_loop(struct webview *w, int blocking) {
+
+/*  
+  **Event Processing**: It calls `gtk_main_iteration_do(blocking)` which processes 
+  one iteration of the GTK main event loop. This handles:
+     - Window events (resize, close, etc.)
+     - User interactions (clicks, keyboard input)
+     - WebKit events (page loading, JavaScript execution)  
+
+     https://docs.gtk.org/gtk3/func.main_iteration_do.html
+*/  
   gtk_main_iteration_do(blocking);
+  
+  // Call timer callback if configured  
+//  timer_cb(); // already called in main loop in webview.c:101
+  
   return w->priv.should_exit;
 }
 
@@ -438,8 +494,13 @@ WEBVIEW_API int webview_eval(struct webview *w, const char *js) {
     g_main_context_iteration(NULL, TRUE);
   }
   w->priv.js_busy = 1;
+#if WEBKIT_CHECK_VERSION(2, 40, 0)
+  webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(w->priv.webview), js, -1,
+                                     NULL, NULL, NULL, webview_eval_finished, w);
+#else
   webkit_web_view_run_javascript(WEBKIT_WEB_VIEW(w->priv.webview), js, NULL,
                                  webview_eval_finished, w);
+#endif
   while (w->priv.js_busy) {
     g_main_context_iteration(NULL, TRUE);
   }
