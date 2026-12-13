@@ -2,16 +2,65 @@
 <head>
 <script language="javascript">
 function call_cb() {
-  try {
-     window.external.invoke('some arg');
-  } catch (e) {
-     alert(e);
+  console.log('call_cb() called');
+  console.log('window.external:', window.external);
+  console.log('window.webkit:', window.webkit);
+  
+  var inputValue = document.getElementById('messageInput').value || 'default message from JavaScript';
+  
+  // Create JSON object with action, payload, message, and ISO 8601 timestamp
+  var jsonData = {
+    'action': 'alert',
+    'payload': {
+      'message': inputValue,
+      'at': new Date().toISOString()
+    }
+  };
+  
+  var jsonString = JSON.stringify(jsonData);
+  
+  if (window.external && window.external.invoke) {
+    console.log('Calling window.external.invoke with JSON:', jsonString);
+    try {
+       window.external.invoke(jsonString);
+       console.log('window.external.invoke called successfully');
+    } catch (e) {
+       console.error('Error calling window.external.invoke:', e);
+       alert('Error: ' + e.message);
+    }
+  } else {
+    console.error('window.external.invoke is not available');
+    alert('window.external.invoke is not available');
   }
 }
+
+function checkBridge() {
+  console.log('Checking bridge availability...');
+  console.log('window.external:', window.external);
+  console.log('window.webkit:', window.webkit);
+  
+  if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.external) {
+    console.log('WebKit message handler is available');
+  } else {
+    console.log('WebKit message handler is NOT available');
+  }
+}
+
+// Check bridge immediately and after page load
+setTimeout(checkBridge, 100);
+setTimeout(checkBridge, 500);
+setTimeout(checkBridge, 1000);
 </script>
 </head>
 <body>
 <h1>Hello World</h1>
-<input type="button" value="Call PHP" onclick="call_cb()";/>
+<p>Check the console for debug information</p>
+<p>
+  <label for="messageInput">Message to send to PHP:</label><br>
+  <input type="text" id="messageInput" value="Hello from JavaScript!" style="width: 300px; padding: 5px; margin: 5px 0;">
+</p>
+<input type="button" value="Call PHP" onclick="call_cb()"/>
+<input type="button" value="Check Bridge" onclick="checkBridge()"/>
+
 </body>
 </html>
