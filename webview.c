@@ -3,6 +3,7 @@
 #endif
 #define WEBVIEW_IMPLEMENTATION
 #include <stdio.h>
+#include <stdlib.h>
 #include <limits.h>
 #include <string.h>
 #include <sys/time.h>
@@ -11,19 +12,42 @@
 #include "php_webview.h"
 #include "webview.h"
 
-const int pass_rest_by_reference = 0;
+/* Debug output is gated behind WEBVIEW_DEBUG=1 in the environment. */
+static int wv_debug = 0;
 
-zval *cbFnStr;
+/* Set while webview() is running; guards against using the webview
+ * before webview_init() has been called. */
+static int wv_running = 0;
+
+/* Private NUL-terminated copies of the arguments passed to webview().
+ * struct webview holds plain char* pointers, so it must never reference
+ * zval buffers owned by the VM, which die with the function frame. */
+static char *url_alloc = NULL;
+static char *title_alloc = NULL;
+static char *cbFnName = NULL;
+
 char *timerCbFnStr = NULL;
 int timer_interval_ms = 0;
 long last_timer_call = 0;
+
+/* Reentrancy guard for webview_eval(). A JS->PHP script message can arrive
+ * while an eval is still pumping the GTK main loop (webview.h spins on
+ * w->priv.js_busy); a nested eval would clobber that flag. Nested calls
+ * are queued and flushed by the outermost one. */
+static char **eval_pending = NULL;
+static int eval_pending_len = 0;
+static int eval_pending_cap = 0;
+static int eval_depth = 0;
 
 void my_cb(struct webview *w, const char *arg);
 void timer_cb();
 long get_current_time_ms();
 
 // PHP function declarations
+PHP_FUNCTION(webview);
+PHP_FUNCTION(webview_eval);
 PHP_FUNCTION(webview_set_timer);
+
 struct webview wv = {
     .title = "Webview on PHP",
     .url = "data:text/html,%3C%21doctype%20html%3E%3Chtml%3E%3Cbody%3EHello%20World%3C%2Fbody%3E%3C%2Fhtml%3E",
@@ -34,20 +58,60 @@ struct webview wv = {
     .external_invoke_cb = NULL,
 };
 
-ZEND_BEGIN_ARG_INFO_EX(NoArgByReference1, pass_rest_by_reference, 0, 2)
-   ZEND_ARG_PASS_INFO(0)
-   ZEND_ARG_PASS_INFO(0)
-   ZEND_ARG_PASS_INFO(0)
+/* Serialize every JS evaluation against the shared global `wv`. */
+static void php_webview_eval(const char *js) {
+  if (!wv_running) {
+    php_error_docref(NULL, E_WARNING,
+                     "webview_eval(): no webview running (call webview() first)");
+    return;
+  }
+  if (eval_depth > 0) {
+    /* Reentrant call: queue it, the outermost call will flush. */
+    if (eval_pending_len == eval_pending_cap) {
+      eval_pending_cap = eval_pending_cap ? eval_pending_cap * 2 : 8;
+      eval_pending = (char **)erealloc(eval_pending,
+                                       eval_pending_cap * sizeof(char *));
+    }
+    eval_pending[eval_pending_len++] = estrdup(js);
+    return;
+  }
+  eval_depth = 1;
+  webview_eval(&wv, js);
+  while (eval_pending_len > 0) {
+    char *next = eval_pending[0];
+    eval_pending_len--;
+    memmove(eval_pending, eval_pending + 1, eval_pending_len * sizeof(char *));
+    webview_eval(&wv, next);
+    efree(next);
+  }
+  eval_depth = 0;
+}
+
+PHP_MINIT_FUNCTION(webview)
+{
+  wv_debug = getenv("WEBVIEW_DEBUG") ? 1 : 0;
+  return SUCCESS;
+}
+
+ZEND_BEGIN_ARG_INFO_EX(arginfo_webview, 0, 0, 2)
+  ZEND_ARG_INFO(0, url)
+  ZEND_ARG_INFO(0, callback)
+  ZEND_ARG_INFO(0, title)
 ZEND_END_ARG_INFO()
 
-ZEND_BEGIN_ARG_INFO(NoArgByReference2, pass_rest_by_reference)
-   ZEND_ARG_PASS_INFO(0)
+ZEND_BEGIN_ARG_INFO(arginfo_webview_eval, 0)
+  ZEND_ARG_INFO(0, script)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_INFO(arginfo_webview_set_timer, 0)
+  ZEND_ARG_INFO(0, callback)
+  ZEND_ARG_INFO(0, interval_ms)
 ZEND_END_ARG_INFO()
 
 static zend_function_entry webview_functions[] = {
-    PHP_FE(webview, NoArgByReference1)
-    PHP_FE(webview_eval, NoArgByReference2)
-    PHP_FE(webview_set_timer, NoArgByReference2)
+    PHP_FE(webview, arginfo_webview)
+    PHP_FE(webview_eval, arginfo_webview_eval)
+    PHP_FE(webview_set_timer, arginfo_webview_set_timer)
     PHP_FE_END
 };
 
@@ -57,7 +121,7 @@ zend_module_entry webview_module_entry = {
 #endif
     PHP_WEBVIEW_EXTNAME,
     webview_functions,
-    NULL,
+    PHP_MINIT(webview),
     NULL,
     NULL,
     NULL,
@@ -74,27 +138,78 @@ ZEND_GET_MODULE(webview)
 
 PHP_FUNCTION(webview)
 {
+#if PHP_MAJOR_VERSION >= 7
+  char *url = NULL;
+  size_t url_len = 0;
+  char *cb = NULL;
+  size_t cb_len = 0;
+  char *title = NULL;
+  size_t title_len = 0;
+
+  /* NOTE: the legacy zend_parse_parameters() "s" path is broken in some
+   * PHP 7.4 builds (heap corruption / segfault); use the modern macro
+   * API, which core extensions use and which is verified working here. */
+  ZEND_PARSE_PARAMETERS_START(2, 3)
+    Z_PARAM_STRING(url, url_len)
+    Z_PARAM_STRING(cb, cb_len)
+    Z_PARAM_OPTIONAL
+    Z_PARAM_STRING(title, title_len)
+  ZEND_PARSE_PARAMETERS_END();
+#else
   zval *urlStr = NULL;
+  zval *cbStr = NULL;
   zval *titleStr = NULL;
-  if (zend_parse_parameters(ZEND_NUM_ARGS() TSRMLS_CC, "zz|z", &urlStr, &cbFnStr, &titleStr) == FAILURE) {
-    printf("Failed\n");
-    return;
+  char *url = NULL;
+  char *cb = NULL;
+  char *title = NULL;
+
+  if (zend_parse_parameters(ZEND_NUM_ARGS() TSRMLS_CC, "zz|z",
+        &urlStr, &cbStr, &titleStr) == FAILURE) {
+    return; /* zend_parse_parameters already reported the error */
   }
-  wv.url = Z_STRVAL_P(urlStr);
-  
-  // Set custom title if provided, otherwise use default
-  if (titleStr != NULL && Z_TYPE_P(titleStr) == IS_STRING) {
-    wv.title = Z_STRVAL_P(titleStr);
+  if (Z_TYPE_P(urlStr) != IS_STRING || Z_TYPE_P(cbStr) != IS_STRING
+      || (titleStr != NULL && Z_TYPE_P(titleStr) != IS_STRING)) {
+    php_error_docref(NULL, E_WARNING,
+                     "webview() expects string arguments (url, callback[, title])");
+    RETURN_FALSE;
   }
-  
-  // Set the callback function for JavaScript-to-PHP communication
+  url = Z_STRVAL_P(urlStr);
+  cb = Z_STRVAL_P(cbStr);
+  if (titleStr != NULL) {
+    title = Z_STRVAL_P(titleStr);
+  }
+#endif
+
+  /* Keep private copies: wv.url / wv.title are plain pointers and must
+   * not reference zval buffers owned by the VM. */
+  if (url_alloc != NULL) {
+    efree(url_alloc);
+  }
+  url_alloc = estrdup(url);
+  wv.url = url_alloc;
+
+  if (title != NULL) {
+    if (title_alloc != NULL) {
+      efree(title_alloc);
+    }
+    title_alloc = estrdup(title);
+    wv.title = title_alloc;
+  }
+
+  if (cbFnName != NULL) {
+    efree(cbFnName);
+  }
+  cbFnName = estrdup(cb);
+
+  /* Set the callback function for JavaScript-to-PHP communication */
   wv.external_invoke_cb = my_cb;
-  
+
   int blocking = 1;
-  
-  // Create webview window using the provided options
+
+  /* Create webview window using the provided options */
   webview_init(&wv);
-  
+  wv_running = 1;
+
   // To change window title
   //webview_set_title(&wv, "New title");
 
@@ -104,37 +219,50 @@ PHP_FUNCTION(webview)
     // Call timer callback during each loop iteration
     timer_cb();
   }
+  wv_running = 0;
   // Destroy webview window, often exits the app
   webview_exit(&wv);
   // To terminate the webview main loop:
   webview_terminate(&wv);
   // To print logs to stderr, MacOS Console or DebugView
   //webview_debug("exited: %d\n", 1);
-  //RETURN_STRING("Hello World", 1);
 }
 
 PHP_FUNCTION(webview_eval)
 {
+#if PHP_MAJOR_VERSION >= 7
+  char *script = NULL;
+  size_t script_len = 0;
 
+  ZEND_PARSE_PARAMETERS_START(1, 1)
+    Z_PARAM_STRING(script, script_len)
+  ZEND_PARSE_PARAMETERS_END();
+#else
   zval *scr = NULL;
+  char *script = NULL;
+
   if (zend_parse_parameters(ZEND_NUM_ARGS() TSRMLS_CC, "z",
         &scr) == FAILURE) {
-    printf("Failed\n");
-    return;
+    return; /* zend_parse_parameters already reported the error */
   }
-  webview_eval(&wv, Z_STRVAL_P(scr));
+  if (Z_TYPE_P(scr) != IS_STRING) {
+    php_error_docref(NULL, E_WARNING,
+                     "webview_eval() expects a string argument");
+    RETURN_FALSE;
+  }
+  script = Z_STRVAL_P(scr);
+#endif
 
+  php_webview_eval(script);
 }
 
 void my_cb(struct webview *w, const char *arg) {
-  printf("[DEBUG] my_cb called with arg: %s\n", arg);
-  //char msg[1000];
-  //printf("Hello: %s\n", arg);
-  //snprintf(msg, sizeof(msg), "alert('%s')", arg);
+  if (wv_debug) {
+    fprintf(stderr, "[DEBUG] my_cb called with arg: %s\n", arg);
+  }
 
   zval p1;
 #if PHP_MAJOR_VERSION >= 7
-  ZVAL_NULL(&p1);
   ZVAL_STRING(&p1, arg);
 #else
   INIT_ZVAL(p1);
@@ -143,11 +271,10 @@ void my_cb(struct webview *w, const char *arg) {
   zval retval;
   zval function_name;
 #if PHP_MAJOR_VERSION >= 7
-  ZVAL_NULL(&function_name);
-  ZVAL_STRING(&function_name, Z_STRVAL_P(cbFnStr));
+  ZVAL_STRING(&function_name, cbFnName);
 #else
   INIT_ZVAL(function_name);
-  ZVAL_STRING(&function_name, Z_STRVAL_P(cbFnStr), 1);
+  ZVAL_STRING(&function_name, cbFnName, 1);
 #endif
 
 #if PHP_MAJOR_VERSION >= 7
@@ -166,6 +293,7 @@ void my_cb(struct webview *w, const char *arg) {
         params TSRMLS_CC) == SUCCESS) {
 #endif
       //printf("Success returning from PHP\n");
+      // If the PHP callback returned a string, execute it as JavaScript
       if (Z_TYPE_P(&retval) == IS_STRING) {
         size_t cstrlen = Z_STRLEN_P(&retval);
         if (cstrlen) {
@@ -173,7 +301,7 @@ void my_cb(struct webview *w, const char *arg) {
           // would corrupt the PHP string (segfault on interned strings).
           char *cstr = estrndup(Z_STRVAL_P(&retval), cstrlen);
           if (cstr) {
-            webview_eval(w, cstr);
+            php_webview_eval(cstr);
             efree(cstr);
           }
         }
@@ -201,17 +329,18 @@ void timer_cb() {
   if (timerCbFnStr == NULL || timer_interval_ms <= 0) {
     return;
   }
-  
+
   long current_time = get_current_time_ms();
   if (current_time - last_timer_call >= timer_interval_ms) {
-    printf("[DEBUG] Timer callback triggered (interval: %dms)\n", timer_interval_ms);
-    printf("[DEBUG] Calling PHP function: %s\n", timerCbFnStr);
-    
+    if (wv_debug) {
+      fprintf(stderr, "[DEBUG] Timer callback triggered (interval: %dms), calling: %s\n",
+              timer_interval_ms, timerCbFnStr);
+    }
+
     zval retval;
     zval function_name;
-    
+
 #if PHP_MAJOR_VERSION >= 7
-    ZVAL_NULL(&function_name);
     ZVAL_STRING(&function_name, timerCbFnStr);
 #else
     INIT_ZVAL(function_name);
@@ -228,9 +357,11 @@ void timer_cb() {
     if (call_user_function(CG(function_table), NULL,
           &function_name, &retval, 0, NULL TSRMLS_CC) == SUCCESS) {
 #endif
-      
-      printf("[DEBUG] Timer callback executed successfully\n");
-      
+
+      if (wv_debug) {
+        fprintf(stderr, "[DEBUG] Timer callback executed successfully\n");
+      }
+
       // If the callback returns a string, execute it as JavaScript
       if (Z_TYPE_P(&retval) == IS_STRING) {
         size_t cstrlen = Z_STRLEN_P(&retval);
@@ -239,17 +370,19 @@ void timer_cb() {
           // would corrupt the PHP string (segfault on interned strings).
           char *cstr = estrndup(Z_STRVAL_P(&retval), cstrlen);
           if (cstr) {
-            printf("[DEBUG] Timer callback returned JavaScript: %s\n", cstr);
-            webview_eval(&wv, cstr);
+            if (wv_debug) {
+              fprintf(stderr, "[DEBUG] Timer callback returned JavaScript: %s\n", cstr);
+            }
+            php_webview_eval(cstr);
             efree(cstr);
           }
         }
       }
       zval_dtor(&retval);
-    } else {
-      printf("[DEBUG] Failed to call timer callback function: %s\n", timerCbFnStr);
+    } else if (wv_debug) {
+      fprintf(stderr, "[DEBUG] Failed to call timer callback function: %s\n", timerCbFnStr);
     }
-    
+
     zval_dtor(&function_name);
     last_timer_call = current_time;
   }
@@ -258,32 +391,53 @@ void timer_cb() {
 // PHP function to set up a timer callback
 PHP_FUNCTION(webview_set_timer)
 {
+#if PHP_MAJOR_VERSION >= 7
+  char *callback = NULL;
+  size_t callback_len = 0;
+  zend_long interval = 0;
+
+  ZEND_PARSE_PARAMETERS_START(2, 2)
+    Z_PARAM_STRING(callback, callback_len)
+    Z_PARAM_LONG(interval)
+  ZEND_PARSE_PARAMETERS_END();
+#else
   zval *callbackStr = NULL;
   long interval = 0;
-  
-  if (zend_parse_parameters(ZEND_NUM_ARGS() TSRMLS_CC, "zl", &callbackStr, &interval) == FAILURE) {
-    printf("webview_set_timer: Failed to parse parameters\n");
+  char *callback = NULL;
+
+  if (zend_parse_parameters(ZEND_NUM_ARGS() TSRMLS_CC, "zl",
+        &callbackStr, &interval) == FAILURE) {
+    RETURN_FALSE; /* zend_parse_parameters already reported the error */
+  }
+  if (Z_TYPE_P(callbackStr) != IS_STRING) {
+    php_error_docref(NULL, E_WARNING,
+                     "webview_set_timer(): callback must be a string");
     RETURN_FALSE;
   }
-  
+  callback = Z_STRVAL_P(callbackStr);
+#endif
+
   if (interval <= 0) {
-    printf("webview_set_timer: Invalid interval %ld (must be > 0)\n", interval);
+    php_error_docref(NULL, E_WARNING,
+                     "webview_set_timer(): interval must be > 0, %ld given",
+                     (long)interval);
     RETURN_FALSE;
   }
-  
+
   // Free previous timer callback string if it exists
   if (timerCbFnStr != NULL) {
-    free(timerCbFnStr);
+    efree(timerCbFnStr);
   }
-  
+
   // Copy the callback function name
-  timerCbFnStr = strdup(Z_STRVAL_P(callbackStr));
+  timerCbFnStr = estrdup(callback);
   timer_interval_ms = (int)interval;
   last_timer_call = get_current_time_ms();
-  
-  printf("[DEBUG] Timer callback set: function=%s, interval=%dms\n", 
-         timerCbFnStr, timer_interval_ms);
-  
+
+  if (wv_debug) {
+    fprintf(stderr, "[DEBUG] Timer callback set: function=%s, interval=%dms\n",
+            timerCbFnStr, timer_interval_ms);
+  }
+
   RETURN_TRUE;
 }
-
