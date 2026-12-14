@@ -47,6 +47,41 @@ webview($url, "cb_from_webview", "My App", "/path/to/icon.png");
   on the other platforms the parameter is currently ignored. If the file is
   missing or unreadable, the window simply opens without a custom icon.
 
+### System tray menu (Linux)
+
+The extension can show a system tray (systray) icon with a popup menu,
+built on [libayatana-appindicator3](https://github.com/AyatanaIndicators/libayatana-appindicator)
+(StatusNotifierItem — the protocol used by the XFCE, KDE and GNOME
+notification areas). The library is auto-detected at build time via
+pkg-config; on Debian/Ubuntu install the `libayatana-appindicator3-0.1`
+dev package and rebuild to enable it. Without it, `webview_tray()`
+simply emits a warning.
+
+```php
+webview_tray("/path/to/tray-icon.png", [
+  "Reload page" => "location.reload();",
+  "Inject HTML" => "document.body.innerHTML += '<b>hi</b>';",
+]);
+
+webview("file://" . getcwd() . "/index.html", "cb_from_webview");
+```
+
+`webview_tray(?string $icon, array $items)`:
+
+- `$icon`: path to the tray icon (PNG/SVG). `null` falls back to the
+  window icon (4th parameter of `webview()`), then to a default themed icon.
+- `$items`: associative array `label => javascript`; clicking a menu
+  entry evaluates its JavaScript in the page.
+- The menu always ends with the built-in **Show / Hide window** and
+  **Quit** entries.
+- While the tray is active, closing the window hides it to the tray
+  instead of quitting the application.
+- `webview_tray()` may be called before `webview()` or from inside a
+  callback while the loop is running; the menu is then updated live.
+  Calling it again replaces the custom items.
+
+See [examples/tray_menu.php](examples/tray_menu.php) for a complete example.
+
 # Usage
 
 The procedure to build the extension differs from OS to OS.
@@ -77,7 +112,7 @@ To run the example, cd to the folder such as `x64\Release_TS`, run `php -dextens
 
 ## Linux
 
-The procedure to build on Linux is almost same as of MacOS except following commands (Tested with PHP 5.6 and 7.2 on Linux Mint 19).  Before running, ensure `pkg-config`, `gtk+-3.0` and `webkit2gtk-4.0` are installed using `apt`.
+The procedure to build on Linux is almost same as of MacOS except following commands (Tested with PHP 5.6 and 7.2 on Linux Mint 19).  Before running, ensure `pkg-config`, `gtk+-3.0` and `webkit2gtk-4.0` are installed using `apt`. Optionally install `libayatana-appindicator3-0.1` (dev package) to enable the system tray menu — see the "System tray menu (Linux)" section above.
 
 ```sh
 phpize
@@ -87,7 +122,13 @@ make
 
 Once the `.so` file is successfully built, you can invoke the sample by using the following command:
 
-`php -dextension=modules/webview.so -f main.php`
+```sh
+Try it live: 
+php74 -dextension=modules/webview.so -f examples/tray_menu.php 
+{the icon should appear in your XFCE notification area.
+```
+
+GtkStatusIcon
 
 # Screenshot
 
