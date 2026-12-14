@@ -247,13 +247,18 @@ To run the example, cd to the folder such as `x64\Release_TS`, run `php -dextens
 
 ## Linux
 
-The procedure to build on Linux is almost same as of MacOS except following commands (Tested with PHP 5.6 and 7.2 on Linux Mint 19).  Before running, ensure `pkg-config`, `gtk+-3.0` and `webkit2gtk-4.0` are installed using `apt`. Optionally install `libayatana-appindicator3-0.1` (dev package) to enable the system tray menu — see the "System tray menu (Linux)" section above.
+The procedure to build on Linux is almost same as of MacOS except following commands (Tested with PHP 5.6 and 7.2 on Linux Mint 19).  Before running, ensure `pkg-config`, `gtk+-3.0` and `webkit2gtk-4.1` are installed using `apt`. Optionally install `libayatana-appindicator3-0.1` (dev package) to enable the system tray menu — see the "System tray menu (Linux)" section above.
+
+Note: `webkit2gtk-4.1` is used instead of the older `webkit2gtk-4.0`, which is deprecated upstream and whose shared library can end up inconsistent with newer system `libjxl`/`woff2` packages (broken soname references make the extension fail to load with errors like `libwoff2dec.so.1.0.2: cannot open shared object file`). The extension source is identical for both; only the pkg-config target differs.
 
 ```sh
 phpize
-./configure CFLAGS="-DWEBVIEW_GTK=1 `pkg-config --cflags --libs gtk+-3.0 webkit2gtk-4.0`"
+./configure CFLAGS="-DWEBVIEW_GTK=1 `pkg-config --cflags gtk+-3.0 webkit2gtk-4.1`" \
+            LDFLAGS="`pkg-config --libs gtk+-3.0 webkit2gtk-4.1`"
 make
 ```
+
+(Keep the linker flags in `LDFLAGS`, not inside `CFLAGS`: mixing `--libs` into `CFLAGS` makes the configure compiler test fail with "C compiler cannot create executables".)
 
 Once the `.so` file is successfully built, you can invoke the sample by using the following command:
 
