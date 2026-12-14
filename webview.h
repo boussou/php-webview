@@ -543,6 +543,103 @@ WEBVIEW_API void webview_tray_init_async(struct webview *w,
 }
 #endif /* HAVE_APPINDICATOR */
 
+/* Idle callback: close the script dialog (running its completion handler
+ * and resuming the page's JS) and drop the reference taken by
+ * script_dialog_cb(). Runs outside the signal-emission stack, so WebKit's
+ * trailing unref() of priv->currentScriptDialog stays valid. */
+static gboolean script_dialog_close_idle(gpointer data) {
+  WebKitScriptDialog *dialog = (WebKitScriptDialog *)data;
+  webkit_script_dialog_close(dialog);
+  webkit_script_dialog_unref(dialog);
+  return FALSE; /* run once */
+}
+
+/* Handle alert()/confirm()/prompt() with our own GTK dialogs.
+ *
+ * WebKit's default script dialog is titled "JavaScript - <page URL>",
+ * which leaks the file path (or full http URL) of the page into the
+ * UI. By returning TRUE from the "script-dialog" signal we suppress
+ * that default and show a dialog titled with the application's own
+ * window title instead. Available since webkit2gtk-4.0/4.1 alike
+ * (confirm_set_confirmed / prompt_set_text / close). */
+static gboolean script_dialog_cb(WebKitWebView *web_view,
+                                 WebKitScriptDialog *dialog,
+                                 gpointer user_data) {
+  struct webview *w = (struct webview *)user_data;
+  WebKitScriptDialogType type = webkit_script_dialog_get_dialog_type(dialog);
+  const char *message = webkit_script_dialog_get_message(dialog);
+  const char *title =
+      (w->title != NULL && w->title[0] != '\0') ? w->title : "Webview";
+  GtkWidget *parent = GTK_WIDGET(w->priv.window);
+
+  /* WebKit emits the signal, then unrefs webView->priv->currentScriptDialog
+   * right after the handler returns. Closing the dialog synchronously here
+   * would run its completion handler, which nulls that priv pointer, and
+   * WebKit's trailing unref() would then dereference NULL (SIGSEGV).
+   * So: take our own reference (the documented async pattern) and defer
+   * close()+unref to an idle callback, i.e. after the emission is over. */
+  webkit_script_dialog_ref(dialog);
+
+  if (type == WEBKIT_SCRIPT_DIALOG_ALERT) {
+    GtkWidget *dlg = gtk_message_dialog_new(
+        GTK_WINDOW(parent), GTK_DIALOG_MODAL, GTK_MESSAGE_INFO,
+        GTK_BUTTONS_OK, "%s", message != NULL ? message : "");
+    gtk_window_set_title(GTK_WINDOW(dlg), title);
+    gtk_dialog_run(GTK_DIALOG(dlg));
+    gtk_widget_destroy(dlg);
+    g_idle_add(script_dialog_close_idle, dialog);
+    return TRUE;
+  }
+
+  if (type == WEBKIT_SCRIPT_DIALOG_CONFIRM) {
+    GtkWidget *dlg = gtk_message_dialog_new(
+        GTK_WINDOW(parent), GTK_DIALOG_MODAL, GTK_MESSAGE_QUESTION,
+        GTK_BUTTONS_NONE, "%s", message != NULL ? message : "");
+    gtk_window_set_title(GTK_WINDOW(dlg), title);
+    gtk_dialog_add_buttons(GTK_DIALOG(dlg), "_Cancel", GTK_RESPONSE_CANCEL,
+                           "_OK", GTK_RESPONSE_OK, NULL);
+    gtk_dialog_set_default_response(GTK_DIALOG(dlg), GTK_RESPONSE_OK);
+    gint resp = gtk_dialog_run(GTK_DIALOG(dlg));
+    gtk_widget_destroy(dlg);
+    webkit_script_dialog_confirm_set_confirmed(dialog,
+                                               resp == GTK_RESPONSE_OK);
+    g_idle_add(script_dialog_close_idle, dialog);
+    return TRUE;
+  }
+
+  if (type == WEBKIT_SCRIPT_DIALOG_PROMPT) {
+    GtkWidget *dlg = gtk_dialog_new_with_buttons(
+        title, GTK_WINDOW(parent), GTK_DIALOG_MODAL, "_Cancel",
+        GTK_RESPONSE_CANCEL, "_OK", GTK_RESPONSE_OK, NULL);
+    GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dlg));
+    if (message != NULL) {
+      gtk_container_add(GTK_CONTAINER(content), gtk_label_new(message));
+    }
+    GtkWidget *entry = gtk_entry_new();
+    gtk_entry_set_activates_default(GTK_ENTRY(entry), TRUE);
+    const char *def = webkit_script_dialog_prompt_get_default_text(dialog);
+    if (def != NULL) {
+      gtk_entry_set_text(GTK_ENTRY(entry), def);
+    }
+    gtk_container_add(GTK_CONTAINER(content), entry);
+    gtk_dialog_set_default_response(GTK_DIALOG(dlg), GTK_RESPONSE_OK);
+    gtk_widget_show_all(dlg);
+    gint resp = gtk_dialog_run(GTK_DIALOG(dlg));
+    if (resp == GTK_RESPONSE_OK) {
+      webkit_script_dialog_prompt_set_text(
+          dialog, gtk_entry_get_text(GTK_ENTRY(entry)));
+    }
+    gtk_widget_destroy(dlg);
+    g_idle_add(script_dialog_close_idle, dialog);
+    return TRUE;
+  }
+
+  /* Other dialog types (e.g. before-unload confirm): keep WebKit's
+   * default handling. */
+  webkit_script_dialog_unref(dialog);
+  return FALSE;
+}
+
 WEBVIEW_API int webview_init(struct webview *w) {
   if (gtk_init_check(0, NULL) == FALSE) {
     return -1;
@@ -589,6 +686,11 @@ WEBVIEW_API int webview_init(struct webview *w) {
                    G_CALLBACK(external_message_received_cb), w);
 
   w->priv.webview = webkit_web_view_new_with_user_content_manager(m);
+
+  /* Custom alert/confirm/prompt dialogs (see script_dialog_cb) so the
+   * page URL never appears in their title bar. */
+  g_signal_connect(G_OBJECT(w->priv.webview), "script-dialog",
+                   G_CALLBACK(script_dialog_cb), w);
   
   // Configure WebKit settings to allow local file access
   WebKitSettings *settings = webkit_web_view_get_settings(WEBKIT_WEB_VIEW(w->priv.webview));

@@ -56,6 +56,17 @@ webview($url, "cb_from_webview", "My App", "/path/to/icon.png", 1024, 768);
   window's default (resizable) size; on Windows and macOS it sets the
   startup window rect.
 
+### JavaScript dialogs (Linux/GTK)
+
+`alert()`, `confirm()` and `prompt()` calls made by the page are rendered
+by the extension itself, not by WebKit's built-in dialog. This keeps the
+page URL out of the dialog: WebKit titles its own dialog
+`JavaScript - <url>`, which would leak the file path (or full web address)
+of the page into the UI. The extension's dialogs are titled with the
+window title passed to `webview()` instead, and `confirm()`/`prompt()`
+return the usual values to the page. Other script dialogs (e.g. the
+before-unload confirmation) keep WebKit's default handling.
+
 ### System tray menu (Linux)
 
 The extension can show a system tray (systray) icon with a popup menu,
