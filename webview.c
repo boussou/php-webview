@@ -173,8 +173,15 @@ PHP_MINIT_FUNCTION(webview)
   wv_debug = getenv("WEBVIEW_DEBUG") ? 1 : 0;
   return SUCCESS;
 }
-
-PHP_MSHUTDOWN_FUNCTION(webview)
+/* Request shutdown: free the per-request IO-watch registry.
+ *
+ * This MUST run at RSHUTDOWN and not at MSHUTDOWN: PHP 8.x resets the
+ * allocator heap right after the RSHUTDOWN phase (zend_mm_shutdown()
+ * zeroes the chunk page map and re-randomises the free-slot shadow
+ * key), so efree()ing request-era pointers from a module-shutdown
+ * hook trips the heap-protection consistency checks and aborts the
+ * process with "zend_mm_heap corrupted". */
+PHP_RSHUTDOWN_FUNCTION(webview)
 {
 #if defined(WEBVIEW_GTK)
   int i;
@@ -245,9 +252,9 @@ zend_module_entry webview_module_entry = {
     PHP_WEBVIEW_EXTNAME,
     webview_functions,
     PHP_MINIT(webview),
-    PHP_MSHUTDOWN(webview),
     NULL,
     NULL,
+    PHP_RSHUTDOWN(webview),
     NULL,
     PHP_WEBVIEW_VERSION,
     STANDARD_MODULE_PROPERTIES
