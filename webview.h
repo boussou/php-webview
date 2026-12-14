@@ -42,6 +42,9 @@ extern "C" {
 #include <JavaScriptCore/JavaScript.h>
 #include <gtk/gtk.h>
 #include <webkit2/webkit2.h>
+#ifdef HAVE_APPINDICATOR
+#include <libayatana-appindicator/app-indicator.h>
+#endif
 
 struct webview_priv {
   GtkWidget *window;
@@ -97,11 +100,18 @@ typedef void (*webview_external_invoke_cb_t)(struct webview *w,
 struct webview {
   const char *url;
   const char *title;
+  /* Optional path to an icon file (PNG/SVG/...) loaded by the GTK
+   * backend and shown in the window title bar / taskbar. NULL = none. */
+  const char *icon;
   int width;
   int height;
   int resizable;
   int debug;
   webview_external_invoke_cb_t external_invoke_cb;
+  /* Optional callback invoked when a custom system-tray menu item is
+   * activated (GTK backend built with libayatana-appindicator only).
+   * The second argument is the item's action string. NULL = no hook. */
+  void (*tray_item_cb)(struct webview *w, const char *action);
   struct webview_priv priv;
   void *userdata;
 };
@@ -176,6 +186,17 @@ WEBVIEW_API void webview_terminate(struct webview *w);
 WEBVIEW_API void webview_exit(struct webview *w);
 WEBVIEW_API void webview_debug(const char *format, ...);
 WEBVIEW_API void webview_print_log(const char *s);
+
+/* System tray menu (GTK backend, requires libayatana-appindicator3 at
+ * build time; the functions are simply not compiled otherwise). */
+WEBVIEW_API void webview_tray_init(struct webview *w, const char *icon);
+/* Same as webview_tray_init() but deferred to an idle callback, so the
+ * indicator/menu/dbusmenu setup runs inside the GTK main loop instead
+ * of before it (required for correct GTK window state). */
+WEBVIEW_API void webview_tray_init_async(struct webview *w,
+                                         const char *icon);
+WEBVIEW_API void webview_tray_set_items(struct webview *w, char **labels,
+                                        char **actions, int count);
 
 // Timer callback function (implemented in webview.c)
 extern void timer_cb();
@@ -318,6 +339,307 @@ static gboolean webview_context_menu_cb(WebKitWebView *webview,
   return TRUE;
 }
 
+#if defined(HAVE_APPINDICATOR)
+/* ------------------------------------------------------------------ */
+/* System tray menu (Ayatana AppIndicator / StatusNotifierItem).      */
+/* ------------------------------------------------------------------ */
+
+struct tray_item {
+  char *label;
+  char *action;
+};
+
+static AppIndicator *tray_indicator = NULL;
+static GtkWidget *tray_menu = NULL;
+static GList *tray_items = NULL; /* of struct tray_item */
+static struct webview *tray_w = NULL;
+
+static void tray_free_items(void) {
+  GList *it;
+  for (it = tray_items; it != NULL; it = it->next) {
+    struct tray_item *ti = (struct tray_item *)it->data;
+    g_free(ti->label);
+    g_free(ti->action);
+    g_free(ti);
+  }
+  g_list_free(tray_items);
+  tray_items = NULL;
+}
+
+static void tray_custom_item_cb(GtkMenuItem *item, gpointer arg) {
+  struct webview *w = (struct webview *)arg;
+  const char *action =
+      (const char *)g_object_get_data(G_OBJECT(item), "webview-tray-action");
+  if (w->tray_item_cb != NULL && action != NULL) {
+    w->tray_item_cb(w, action);
+  }
+}
+
+/* Show the window if hidden, hide it otherwise. */
+static void tray_toggle_window(struct webview *w) {
+  if (gtk_widget_get_visible(w->priv.window)) {
+    gtk_widget_hide(w->priv.window);
+  } else {
+    gtk_widget_show(w->priv.window);
+    gtk_window_present(GTK_WINDOW(w->priv.window));
+  }
+}
+
+static void tray_toggle_cb(GtkMenuItem *item, gpointer arg) {
+  (void)item;
+  tray_toggle_window((struct webview *)arg);
+}
+
+/* Left-click on the tray icon itself: the host calls the SNI
+ * Activate(x, y) method, which ayatana forwards as the
+ * "activate" signal. Connecting a handler is also what prevents
+ * the panel from falling back to popping up the menu instead. */
+static void tray_icon_activate_cb(AppIndicator *indicator, gint x, gint y,
+                                  gpointer arg) {
+  (void)indicator;
+  (void)x;
+  (void)y;
+  tray_toggle_window((struct webview *)arg);
+}
+
+static void tray_quit_cb(GtkMenuItem *item, gpointer arg) {
+  struct webview *w = (struct webview *)arg;
+  (void)item;
+  webview_terminate(w);
+  gtk_main_quit(); /* wake up a blocking gtk_main_iteration_do() */
+}
+
+/* While the tray is active, closing the window hides it instead of
+ * quitting the application. */
+static gboolean tray_window_delete_cb(GtkWidget *widget, GdkEvent *event,
+                                      gpointer arg) {
+  (void)event;
+  (void)arg;
+  gtk_widget_hide(widget);
+  return TRUE;
+}
+
+static void tray_build_menu(struct webview *w) {
+  GList *it;
+  GtkWidget *menu = gtk_menu_new();
+
+  GtkWidget *toggle = gtk_menu_item_new_with_label("Show / Hide window");
+  g_signal_connect(toggle, "activate", G_CALLBACK(tray_toggle_cb), w);
+  gtk_menu_shell_append(GTK_MENU_SHELL(menu), toggle);
+
+  if (tray_items != NULL) {
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu),
+                          gtk_separator_menu_item_new());
+  }
+
+  for (it = tray_items; it != NULL; it = it->next) {
+    struct tray_item *ti = (struct tray_item *)it->data;
+    GtkWidget *item = gtk_menu_item_new_with_label(ti->label);
+    g_object_set_data(G_OBJECT(item), "webview-tray-action", ti->action);
+    g_signal_connect(item, "activate", G_CALLBACK(tray_custom_item_cb), w);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+  }
+  gtk_menu_shell_append(GTK_MENU_SHELL(menu),
+                        gtk_separator_menu_item_new());
+
+  GtkWidget *quit = gtk_menu_item_new_with_label("Quit");
+  g_signal_connect(quit, "activate", G_CALLBACK(tray_quit_cb), w);
+  gtk_menu_shell_append(GTK_MENU_SHELL(menu), quit);
+
+  gtk_widget_show_all(menu);
+
+  if (tray_indicator != NULL) {
+    app_indicator_set_menu(tray_indicator, GTK_MENU(menu));
+  }
+  if (tray_menu != NULL) {
+    gtk_widget_destroy(tray_menu);
+  }
+  tray_menu = menu;
+}
+
+WEBVIEW_API void webview_tray_set_items(struct webview *w, char **labels,
+                                        char **actions, int count) {
+  int i;
+  (void)w;
+  tray_free_items();
+  for (i = 0; i < count; i++) {
+    struct tray_item *ti = (struct tray_item *)g_new(struct tray_item, 1);
+    ti->label = g_strdup(labels[i]);
+    ti->action = g_strdup(actions[i]);
+    tray_items = g_list_append(tray_items, ti);
+  }
+  if (tray_indicator != NULL && tray_w != NULL) {
+    tray_build_menu(tray_w);
+  }
+}
+
+WEBVIEW_API void webview_tray_init(struct webview *w, const char *icon) {
+  const char *icon_name = "application-default-icon";
+
+  if (tray_indicator != NULL) {
+    return; /* already initialised */
+  }
+  if (icon != NULL && icon[0] != '\0') {
+    icon_name = icon;
+  } else if (w->icon != NULL && w->icon[0] != '\0') {
+    icon_name = w->icon;
+  }
+
+  tray_indicator = app_indicator_new("php-webview", icon_name,
+                                     APP_INDICATOR_CATEGORY_APPLICATION_STATUS);
+  if (tray_indicator == NULL) {
+    webview_debug(
+        "webview_tray_init(): could not create the tray indicator\n");
+    return;
+  }
+  /* app_indicator_new() returns a floating reference: sink it so the
+   * indicator owns exactly one reference we control and is never
+   * disposed (dispose would unregister the D-Bus object). */
+  g_object_ref_sink(tray_indicator);
+  app_indicator_set_status(tray_indicator, APP_INDICATOR_STATUS_ACTIVE);
+  tray_w = w;
+  app_indicator_set_label(tray_indicator, w->title, w->title);
+  /* Absolute file paths are accepted as well as themed icon names. */
+  app_indicator_set_icon_full(tray_indicator, icon_name, w->title);
+  tray_build_menu(w);
+
+  /* Clicking the tray icon toggles the window instead of showing
+   * the menu (see tray_icon_activate_cb above). */
+  g_signal_connect(tray_indicator, APP_INDICATOR_SIGNAL_ACTIVATE_EVENT,
+                   G_CALLBACK(tray_icon_activate_cb), w);
+
+  /* Closing the window now hides it to the tray instead of quitting. */
+  if (w->priv.window != NULL) {
+    g_signal_connect(w->priv.window, "delete-event",
+                     G_CALLBACK(tray_window_delete_cb), w);
+  }
+}
+
+/* Deferred initialisation: creating the indicator, parsing the menu and
+ * exporting the dbusmenu object must happen while the GTK main loop is
+ * running, and after the window's initial map/paint burst. Setting all
+ * of this up before the loop starts (or during the very first loop
+ * iterations, while GTK is still mapping the toplevel) corrupts the
+ * window update freeze/thaw bookkeeping (Gdk-CRITICAL assertions and,
+ * depending on timing and the graphics stack, crashes). A short timeout
+ * lets the first frames settle; the delay is imperceptible. */
+static char *tray_pending_icon = NULL;
+
+static gboolean webview_tray_idle_cb(gpointer data) {
+  struct webview *w = (struct webview *)data;
+  if (tray_indicator == NULL) {
+    webview_tray_init(w, tray_pending_icon);
+  }
+  g_free(tray_pending_icon);
+  tray_pending_icon = NULL;
+  return FALSE; /* run once */
+}
+
+WEBVIEW_API void webview_tray_init_async(struct webview *w,
+                                         const char *icon) {
+  g_free(tray_pending_icon);
+  tray_pending_icon = (icon != NULL) ? g_strdup(icon) : NULL;
+  g_timeout_add(250, webview_tray_idle_cb, w);
+}
+#endif /* HAVE_APPINDICATOR */
+
+/* Idle callback: close the script dialog (running its completion handler
+ * and resuming the page's JS) and drop the reference taken by
+ * script_dialog_cb(). Runs outside the signal-emission stack, so WebKit's
+ * trailing unref() of priv->currentScriptDialog stays valid. */
+static gboolean script_dialog_close_idle(gpointer data) {
+  WebKitScriptDialog *dialog = (WebKitScriptDialog *)data;
+  webkit_script_dialog_close(dialog);
+  webkit_script_dialog_unref(dialog);
+  return FALSE; /* run once */
+}
+
+/* Handle alert()/confirm()/prompt() with our own GTK dialogs.
+ *
+ * WebKit's default script dialog is titled "JavaScript - <page URL>",
+ * which leaks the file path (or full http URL) of the page into the
+ * UI. By returning TRUE from the "script-dialog" signal we suppress
+ * that default and show a dialog titled with the application's own
+ * window title instead. Available since webkit2gtk-4.0/4.1 alike
+ * (confirm_set_confirmed / prompt_set_text / close). */
+static gboolean script_dialog_cb(WebKitWebView *web_view,
+                                 WebKitScriptDialog *dialog,
+                                 gpointer user_data) {
+  struct webview *w = (struct webview *)user_data;
+  WebKitScriptDialogType type = webkit_script_dialog_get_dialog_type(dialog);
+  const char *message = webkit_script_dialog_get_message(dialog);
+  const char *title =
+      (w->title != NULL && w->title[0] != '\0') ? w->title : "Webview";
+  GtkWidget *parent = GTK_WIDGET(w->priv.window);
+
+  /* WebKit emits the signal, then unrefs webView->priv->currentScriptDialog
+   * right after the handler returns. Closing the dialog synchronously here
+   * would run its completion handler, which nulls that priv pointer, and
+   * WebKit's trailing unref() would then dereference NULL (SIGSEGV).
+   * So: take our own reference (the documented async pattern) and defer
+   * close()+unref to an idle callback, i.e. after the emission is over. */
+  webkit_script_dialog_ref(dialog);
+
+  if (type == WEBKIT_SCRIPT_DIALOG_ALERT) {
+    GtkWidget *dlg = gtk_message_dialog_new(
+        GTK_WINDOW(parent), GTK_DIALOG_MODAL, GTK_MESSAGE_INFO,
+        GTK_BUTTONS_OK, "%s", message != NULL ? message : "");
+    gtk_window_set_title(GTK_WINDOW(dlg), title);
+    gtk_dialog_run(GTK_DIALOG(dlg));
+    gtk_widget_destroy(dlg);
+    g_idle_add(script_dialog_close_idle, dialog);
+    return TRUE;
+  }
+
+  if (type == WEBKIT_SCRIPT_DIALOG_CONFIRM) {
+    GtkWidget *dlg = gtk_message_dialog_new(
+        GTK_WINDOW(parent), GTK_DIALOG_MODAL, GTK_MESSAGE_QUESTION,
+        GTK_BUTTONS_NONE, "%s", message != NULL ? message : "");
+    gtk_window_set_title(GTK_WINDOW(dlg), title);
+    gtk_dialog_add_buttons(GTK_DIALOG(dlg), "_Cancel", GTK_RESPONSE_CANCEL,
+                           "_OK", GTK_RESPONSE_OK, NULL);
+    gtk_dialog_set_default_response(GTK_DIALOG(dlg), GTK_RESPONSE_OK);
+    gint resp = gtk_dialog_run(GTK_DIALOG(dlg));
+    gtk_widget_destroy(dlg);
+    webkit_script_dialog_confirm_set_confirmed(dialog,
+                                               resp == GTK_RESPONSE_OK);
+    g_idle_add(script_dialog_close_idle, dialog);
+    return TRUE;
+  }
+
+  if (type == WEBKIT_SCRIPT_DIALOG_PROMPT) {
+    GtkWidget *dlg = gtk_dialog_new_with_buttons(
+        title, GTK_WINDOW(parent), GTK_DIALOG_MODAL, "_Cancel",
+        GTK_RESPONSE_CANCEL, "_OK", GTK_RESPONSE_OK, NULL);
+    GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dlg));
+    if (message != NULL) {
+      gtk_container_add(GTK_CONTAINER(content), gtk_label_new(message));
+    }
+    GtkWidget *entry = gtk_entry_new();
+    gtk_entry_set_activates_default(GTK_ENTRY(entry), TRUE);
+    const char *def = webkit_script_dialog_prompt_get_default_text(dialog);
+    if (def != NULL) {
+      gtk_entry_set_text(GTK_ENTRY(entry), def);
+    }
+    gtk_container_add(GTK_CONTAINER(content), entry);
+    gtk_dialog_set_default_response(GTK_DIALOG(dlg), GTK_RESPONSE_OK);
+    gtk_widget_show_all(dlg);
+    gint resp = gtk_dialog_run(GTK_DIALOG(dlg));
+    if (resp == GTK_RESPONSE_OK) {
+      webkit_script_dialog_prompt_set_text(
+          dialog, gtk_entry_get_text(GTK_ENTRY(entry)));
+    }
+    gtk_widget_destroy(dlg);
+    g_idle_add(script_dialog_close_idle, dialog);
+    return TRUE;
+  }
+
+  /* Other dialog types (e.g. before-unload confirm): keep WebKit's
+   * default handling. */
+  webkit_script_dialog_unref(dialog);
+  return FALSE;
+}
+
 WEBVIEW_API int webview_init(struct webview *w) {
   if (gtk_init_check(0, NULL) == FALSE) {
     return -1;
@@ -328,6 +650,23 @@ WEBVIEW_API int webview_init(struct webview *w) {
   w->priv.queue = g_async_queue_new();
   w->priv.window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
   gtk_window_set_title(GTK_WINDOW(w->priv.window), w->title);
+
+  if (w->icon != NULL && w->icon[0] != '\0') {
+    GdkPixbuf *icon_pixbuf =
+        gdk_pixbuf_new_from_file_at_size(w->icon, 128, 128, NULL);
+    if (icon_pixbuf != NULL) {
+      /* gtk_window_set_icon() is deprecated in GTK 3 in favour of
+       * themed icon names, but it is the only way to use a custom
+       * image file, which is what we want here. */
+      G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+      gtk_window_set_icon(GTK_WINDOW(w->priv.window), icon_pixbuf);
+      G_GNUC_END_IGNORE_DEPRECATIONS
+      g_object_unref(icon_pixbuf);
+    } else {
+      webview_debug("webview_init(): failed to load icon file: %s\n",
+                    w->icon);
+    }
+  }
 
   if (w->resizable) {
     gtk_window_set_default_size(GTK_WINDOW(w->priv.window), w->width,
@@ -347,6 +686,11 @@ WEBVIEW_API int webview_init(struct webview *w) {
                    G_CALLBACK(external_message_received_cb), w);
 
   w->priv.webview = webkit_web_view_new_with_user_content_manager(m);
+
+  /* Custom alert/confirm/prompt dialogs (see script_dialog_cb) so the
+   * page URL never appears in their title bar. */
+  g_signal_connect(G_OBJECT(w->priv.webview), "script-dialog",
+                   G_CALLBACK(script_dialog_cb), w);
   
   // Configure WebKit settings to allow local file access
   WebKitSettings *settings = webkit_web_view_get_settings(WEBKIT_WEB_VIEW(w->priv.webview));
@@ -359,7 +703,16 @@ WEBVIEW_API int webview_init(struct webview *w) {
 #if !WEBKIT_CHECK_VERSION(2, 32, 0)
   webkit_settings_set_enable_accelerated_2d_canvas(settings, TRUE);
 #endif
-  webkit_settings_set_hardware_acceleration_policy(settings, WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS);
+  /* Hardware acceleration can be disabled with WEBVIEW_DISABLE_HW_ACCEL=1
+   * — a useful workaround when the GPU/EGL stack crashes WebKit (notably
+   * on hybrid NVIDIA graphics). */
+  if (getenv("WEBVIEW_DISABLE_HW_ACCEL") != NULL) {
+    webkit_settings_set_hardware_acceleration_policy(
+        settings, WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER);
+  } else {
+    webkit_settings_set_hardware_acceleration_policy(
+        settings, WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS);
+  }
   
   webkit_web_view_load_uri(WEBKIT_WEB_VIEW(w->priv.webview),
                            webview_check_url(w->url));
@@ -2319,4 +2672,3 @@ WEBVIEW_API void webview_print_log(const char *s) { printf("%s\n", s); }
 #endif
 
 #endif /* WEBVIEW_H */
-

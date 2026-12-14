@@ -3,13 +3,14 @@
 !config.m4
 !config.w32
 !php_webview.h
-!index.html
+!*.html
 !webview.c
 !webview.h
-!main.php
+!*.php
 !.gitignore
 !LICENSE
 !README.md
 !*.png
 !/examples
 !/examples/**
+/run-tests.php
