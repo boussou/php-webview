@@ -29,8 +29,8 @@
 if (!function_exists('json_encode')) {
     fwrite(STDERR, "error: the json extension is not loaded.\n"
         . "php74 -n skips php.ini (where json is enabled). Either run with your\n"
-        . "normal ini (php74 -f worker_demo.php), or load it explicitly:\n"
-        . "  php74 -n -d extension=json -d extension=modules/webview.so -f worker_demo.php\n");
+        . "normal ini (php74 -f examples/worker_demo.php), or load it explicitly:\n"
+        . "  php74 -n -d extension=json -d extension=modules/webview.so -f examples/worker_demo.php\n");
     exit(1);
 }
 
@@ -255,7 +255,7 @@ send_to_worker(['action' => 'job', 'total' => 5]);
 
 echo ts() . " [DEMO] worker started; opening webview — click \"Start job\" "
     . "in the window, close the window to quit\n";
-webview("file://" . getcwd() . "/worker_demo.html", 'cb_from_webview',
+webview("file://" . __DIR__ . "/worker_demo.html", 'cb_from_webview',
         'Persistent Worker Demo');
 
 /* Window closed: graceful shutdown. */

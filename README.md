@@ -139,7 +139,7 @@ The worker is a long-lived separate process started with `proc_open()` — it in
 The worker idles on a **blocking `fgets(STDIN)`** — that is its "sleep": zero CPU, and it wakes on the exact message instead of a polling interval.
 
 ```php
-// parent (worker_demo.php) — condensed
+// parent (examples/worker_demo.php) — condensed
 $proc = proc_open([PHP_BINARY, __DIR__ . '/worker.php'],
     [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
 stream_set_blocking($pipes[1], false);
@@ -153,7 +153,7 @@ function on_worker_stdout($cond, $fd) {
 }
 
 send_to_worker(['action' => 'job', 'total' => 5]);   // via fwrite($P[0], ...)
-webview("file://" . getcwd() . "/worker_demo.html", 'cb_from_webview', 'Demo');
+webview("file://" . __DIR__ . "/worker_demo.html", 'cb_from_webview', 'Demo');
 // window closed → send_to_worker(['action' => 'quit']) → proc_close()
 ```
 
@@ -189,10 +189,10 @@ while (true) {
 - **`webview_eval()` semantics differ per backend.** GTK: fire-and-forget async (this repo's fix — no blocking spin, no `js_busy` deadlock). Cocoa: `evaluateJavaScript:completionHandler:` with a NULL handler — already async. WinAPI: **synchronous** IE `IHTMLDocument2` eval — it blocks the UI thread while the script runs, so keep page-side JS short there.
 - The Mac/Windows builds of these changes have not been tested on real hardware.
 
-Working example: `worker_demo.php` (parent), `worker.php` (worker), `worker_demo.html` (page with a progress bar, a **Start job** button that dispatches through the JS→PHP bridge, and a Ping button). Every worker event is echoed back through the bridge so the terminal log proves the JS ran. Run it with:
+Working example: `examples/worker_demo.php` (parent), `examples/worker.php` (worker), `examples/worker_demo.html` (page with a progress bar, a **Start job** button that dispatches through the JS→PHP bridge, and a Ping button). Every worker event is echoed back through the bridge so the terminal log proves the JS ran. Run it with:
 
 ```sh
-php74 -n -d extension=json -d extension=$PWD/modules/webview.so -f worker_demo.php
+php74 -n -d extension=json -d extension=$PWD/modules/webview.so -f examples/worker_demo.php
 ```
 
 Notes:
@@ -264,7 +264,8 @@ The tray icon should appear in your desktop's notification area.
 To try the async worker demo instead (it needs the json extension for json_encode):
 
 ```sh
-php74 -n -d extension=json -d extension=$PWD/modules/webview.so -f worker_demo.php
+# in php74 you need to add json extension to have json_encode
+php74 -n -d extension=json -d extension=$PWD/modules/webview.so -f examples/worker_demo.php
 ```
 
 # Screenshot
