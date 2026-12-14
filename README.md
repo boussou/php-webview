@@ -8,7 +8,12 @@ PHP has always been a server side HTML preprocessor language.  Since it has a hu
 
 # How it works
 
-This repository makes WebView available as a PHP extension.  There are two functions provided by the extension: `webview()` and `webview_eval()`.
+This repository makes WebView available as a PHP extension.  The extension provides:
+
+- `webview($url, $callback[, $title])` — opens the window and runs the blocking main loop.
+- `webview_eval($js)` — evaluates JavaScript in the page. Fire-and-forget (async): it never blocks the loop, and WebKit executes the calls in order.
+- `webview_set_timer($callback, $interval_ms)` — calls a PHP function from the main loop at a fixed interval; a string returned by the callback is evaluated as JS.
+- `webview_watch($stream, $callback)` / `webview_unwatch($stream)` — wakes the main loop when a PHP stream (typically a `proc_open()` pipe) becomes readable and runs the PHP callback. The callback receives `($cond, $fd)` where `$cond` is a normalized bitmask (readable=1, prior=2, error=4, hangup/EOF=8, nval=16) — stable across glib versions, since glib ≥ 2.90 redefined `GIOCondition` as raw poll bits.
 
 Giving below is the PHP code of `examples/main.php` which makes the API self-explanatory:
 
@@ -108,6 +113,95 @@ The proper fix is to restart the session's accessibility bus
 (kill the wedged helpers with `pkill -f at-spi` — D-Bus re-activates
 them on next use — or log out and back in).
 
+# Keeping the UI responsive: heavy work in a worker process
+
+The GTK main loop and your PHP code share **one thread**: while PHP runs (inside a callback, a timer tick, or between loop iterations) the loop is not pumped — the window stops repainting, input is not processed, and JS→PHP messages pile up. Keep every callback short, and move anything heavy **out of the loop process**. Three options were considered:
+
+## Why not `pcntl_fork()`
+
+Forking from a process that has X11, DBus, WebKit IPC sockets and GTK/C++ state is a classic trap: the child inherits all of it, and when the child finishes, PHP's shutdown sequence *and* the WebKit/GTK C++ destructors run inside the child — closing or double-freeing resources the parent is still using. Symptoms: dead window, hangs, or crashes seconds later. If you must fork, the child should immediately `pcntl_exec()` into a clean program (or exit via SIGKILL to skip all shutdown handlers), and the parent should reap with `pcntl_waitpid($pid, $st, WNOHANG)`.
+
+## Why not Swoole
+
+Swoole brings its own epoll-based event loop, but this extension already has *the* loop: the GTK main context. There is no supported way to interleave two loops in one process (`Swoole\Event::wait()` blocks), and building Swoole via pecl against a custom PHP build is a compatibility gamble for zero in-process benefit. Swoole fits **inside a worker child process** (coroutine pool for fan-out work), or if you restructure the app around a Swoole server with the webview as a thin client.
+
+## The approach taken: persistent worker + `proc_open()` + `webview_watch()`
+
+The worker is a long-lived separate process started with `proc_open()` — it inherits no GUI state. The parent watches its stdout pipe with `webview_watch()` (a GLib IO watch, `g_io_add_watch`): the main loop wakes up **the instant** the worker writes. No polling interval, no signals, no event-loop conflict.
+
+**Protocol** — one JSON object per line, in both directions:
+
+| direction | messages |
+|---|---|
+| parent → worker (stdin) | `{"action":"job","total":5}`, `{"action":"ping"}`, `{"action":"quit"}` |
+| worker → parent (stdout) | `{"type":"ready","pid":N}`, `{"type":"progress",...}`, `{"type":"result",...}`, `{"type":"pong"}`, `{"type":"bye"}`, `{"type":"exiting"}`, `{"type":"aborted"}` |
+
+The worker idles on a **blocking `fgets(STDIN)`** — that is its "sleep": zero CPU, and it wakes on the exact message instead of a polling interval.
+
+```php
+// parent (worker_demo.php) — condensed
+$proc = proc_open([PHP_BINARY, __DIR__ . '/worker.php'],
+    [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+stream_set_blocking($pipes[1], false);
+webview_watch($pipes[1], 'on_worker_stdout');   // wakes the loop on data
+
+function on_worker_stdout($cond, $fd) {
+    global $P;
+    while (($line = fgets($P[1])) !== false && $line !== null && $line !== '') {
+        webview_eval("onWorkerEvent(" . js(trim($line)) . ");");
+    }
+}
+
+send_to_worker(['action' => 'job', 'total' => 5]);   // via fwrite($P[0], ...)
+webview("file://" . getcwd() . "/worker_demo.html", 'cb_from_webview', 'Demo');
+// window closed → send_to_worker(['action' => 'quit']) → proc_close()
+```
+
+```php
+// worker (worker.php)
+while (true) {
+    $cmd = json_decode(trim(fgets(STDIN)), true);   // blocks = sleeps, no CPU
+    if ($cmd === null) break;                        // EOF: parent is gone
+    if ($cmd['action'] === 'quit') break;
+    if ($cmd['action'] === 'job') {
+        foreach (chunks($cmd['total']) as $chunk) {
+            if (posix_getppid() !== $ppid) exit;     // orphaned: parent died
+            doHeavyWork($chunk);   // seconds, minutes — the UI never notices
+            fwrite(STDOUT, json_encode(['type' => 'progress', ...]) . "\n");
+            fflush(STDOUT);
+        }
+    }
+}
+```
+
+**Lifecycle guarantees** — the worker lives exactly as long as the main script and the window:
+
+1. *Graceful*: closing the window makes `webview()` return → the parent sends `{"action":"quit"}` → the worker says `bye` and exits → `proc_close()` reaps it.
+2. *Parent dies any way at all* (clean exit, crash, even `SIGKILL`): the kernel closes the parent's end of the stdin pipe → the worker's blocking `fgets(STDIN)` gets EOF → the worker exits. It can never outlive its parent.
+3. *Orphan safety net*: during jobs the worker re-checks `posix_getppid()` — if it was reparented, the job aborts (`{"type":"aborted"}`) and the worker exits.
+4. *Worker dies unexpectedly*: the parent sees the stdout EOF/HUP without a farewell message and **respawns** it (capped at 5 restarts). Respawn is deferred to the `webview_set_timer()` pump so process/stream teardown always happens *outside* the main-loop dispatch.
+5. *Liveness (optional)*: the `ping`/`pong` action is implemented for heartbeat monitoring; a hung (not dead) worker is only detectable this way.
+
+### Cross-platform notes (Windows / macOS)
+
+- **Protocol & lifecycle: portable.** `proc_open()`, JSON-line pipes, blocking `fgets(STDIN)` and the stdin-EOF guarantee work on all three backends. On Windows there is no `posix_getppid()`, so the worker's orphan check degrades to "always alive" and the EOF guarantee carries the lifecycle (TerminateProcess/taskkill close the handles exactly like a POSIX kill). Writes to a dead parent are suppressed (`@fwrite`) instead of dying on SIGPIPE/write errors.
+- **`webview_watch()`: GTK backend only.** It is built on GLib (`g_io_add_watch`), which only exists in the GTK build. On Cocoa/WinAPI builds the functions are compile-safe stubs that return `false`, and `worker_demo.php` automatically falls back to **timer polling** (`webview_set_timer` + non-blocking `fgets` drain + `feof()` for death detection) at ~250 ms cadence while UI events flow — best-effort, not guaranteed while completely idle. A future native port could use `NSFileHandle`/CFRunLoop sources on macOS and a watcher thread + `PostMessage` (waking `GetMessage`) on Windows; the backend already exposes `webview_dispatch()` for exactly that kind of wake-up.
+- **`webview_eval()` semantics differ per backend.** GTK: fire-and-forget async (this repo's fix — no blocking spin, no `js_busy` deadlock). Cocoa: `evaluateJavaScript:completionHandler:` with a NULL handler — already async. WinAPI: **synchronous** IE `IHTMLDocument2` eval — it blocks the UI thread while the script runs, so keep page-side JS short there.
+- The Mac/Windows builds of these changes have not been tested on real hardware.
+
+Working example: `worker_demo.php` (parent), `worker.php` (worker), `worker_demo.html` (page with a progress bar, a **Start job** button that dispatches through the JS→PHP bridge, and a Ping button). Every worker event is echoed back through the bridge so the terminal log proves the JS ran. Run it with:
+
+```sh
+php74 -n -d extension=json -d extension=$PWD/modules/webview.so -f worker_demo.php
+```
+
+Notes:
+
+- **IO-bound work** (HTTP APIs, DB) needs no worker at all: open the socket with `stream_set_blocking($s, false)` and poll it in the loop, or hand the stream to `webview_watch()`.
+- **Large/binary payloads**: pipes are fine for text; use `sysvshm`/`shmop` for big data.
+- A worker may use pcntl, Swoole or threads *internally* — the child has no GUI to corrupt.
+- Never call blocking PHP work inside `cb_from_webview()` or timer callbacks: they run inside the loop.
+
 # Usage
 
 The procedure to build the extension differs from OS to OS.
@@ -167,7 +261,11 @@ php74 -dextension=modules/webview.so examples/tray_menu.php
 
 The tray icon should appear in your desktop's notification area.
 
+To try the async worker demo instead (it needs the json extension for json_encode):
 
+```sh
+php74 -n -d extension=json -d extension=$PWD/modules/webview.so -f worker_demo.php
+```
 
 # Screenshot
 

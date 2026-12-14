@@ -3,8 +3,10 @@
 !config.m4
 !config.w32
 !php_webview.h
+!*.html
 !webview.c
 !webview.h
+!*.php
 !.gitignore
 !LICENSE
 !README.md
