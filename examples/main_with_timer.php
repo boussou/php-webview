@@ -69,18 +69,39 @@ function cb_from_webview($arg) {
   }
 }
 
-echo "[DEBUG] Starting webview...\n";
+function my_timer_callback() {
+  static $count = 0;
+  $count++;
 
-// Example 1: Using default title
-// webview("file://" . getcwd() . "/index.html", "cb_from_webview");
+  $when = date('H:i:s');
+  echo "[TIMER] Timer callback #$count executed at $when\n";
 
-// Example 2: Using custom title
-// webview("file://" . getcwd() . "/index.html", "cb_from_webview", "My Custom PHP WebView");
+  // Inject JavaScript to update the page. The DOM is built with
+  // createElement/textContent and every dynamic value is passed through
+  // js() as a json-encoded literal, so nothing can escape the script.
+  $text = "Timer calls: $count (last: $when)";
+  $js = "console.log(" . js("Timer callback #$count from PHP") . ");";
+  $js .= "if (document.getElementById('timer-info')) {";
+  $js .= "  document.getElementById('timer-info').textContent = " . js($text) . ";";
+  $js .= "} else {";
+  $js .= "  var d = document.createElement('div');";
+  $js .= "  d.id = 'timer-info';";
+  $js .= "  d.style.cssText = 'background:yellow;padding:10px;margin:10px;';";
+  $js .= "  d.textContent = " . js($text) . ";";
+  $js .= "  document.body.appendChild(d);";
+  $js .= "}";
 
-// Example 3: Custom title + window icon (4th parameter: path to a PNG/SVG image)
-// The icon is a random icon (helium) copied next to this script: could be an absolute path.
-webview("file://" . getcwd() . "/index.html", "cb_from_webview",
-        "My Custom PHP WebView", __DIR__ . "/helium.png");
+  return $js;
+}
+
+echo "[DEBUG] Starting webview with timer...\n";
+
+// Set up timer to call my_timer_callback every 3 seconds
+webview_set_timer('my_timer_callback', 3000);
+
+// Start the webview
+webview("file://" . __DIR__ . "/index.html", "cb_from_webview", "WebView with Timer");
 
 echo "[DEBUG] Webview finished.\n";
 
+?>

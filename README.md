@@ -10,7 +10,7 @@ PHP has always been a server side HTML preprocessor language.  Since it has a hu
 
 This repository makes WebView available as a PHP extension.  There are two functions provided by the extension: `webview()` and `webview_eval()`.
 
-Giving below is the PHP code of `main.php` which makes the API self-explanatory:
+Giving below is the PHP code of `examples/main.php` which makes the API self-explanatory:
 
 ```php
 <?php
@@ -21,7 +21,7 @@ function cb_from_webview($arg) {
   return "document.body.innerHTML += 'Second script run from PHP';";
 }
 
-webview("file://" . getcwd() . "/index.html", "cb_from_webview");
+webview("file://" . __DIR__ . "/index.html", "cb_from_webview");
 
 ?>
 ```
@@ -71,7 +71,7 @@ webview_tray("/path/to/tray-icon.png", [
   "Inject HTML" => "document.body.innerHTML += '<b>hi</b>';",
 ]);
 
-webview("file://" . getcwd() . "/index.html", "cb_from_webview");
+webview("file://" . __DIR__ . "/index.html", "cb_from_webview");
 ```
 
 `webview_tray(?string $icon, array $items)`:
@@ -123,7 +123,7 @@ make
 
 Once the `.so` file is successfully built, you can invoke the sample by using the following command:
 
-`php -dextension=modules/webview.so main.php`
+`php -dextension=modules/webview.so examples/main.php`
 
 ## Windows
 
@@ -133,7 +133,7 @@ Download [php-sdk](https://github.com/Microsoft/php-sdk-binary-tools) and unzip 
 
 Run `buildconf.bat`, `configure --disable-all --enable-cli --enable-webview`.  Verify if configure will build `webview` as shared library.  Then run `nmake`.  This will build `php_webview.dll` into the corresponding folder such as `x64\Release_TS`.
 
-To run the example, cd to the folder such as `x64\Release_TS`, run `php -dextension=php_webview.dll c:\php7.3.2\ext\php_webview\main.php`
+To run the example, cd to the folder such as `x64\Release_TS`, run `php -dextension=php_webview.dll c:\php7.3.2\ext\php_webview\examples\main.php`
 
 ## Linux
 
@@ -148,12 +148,16 @@ make
 Once the `.so` file is successfully built, you can invoke the sample by using the following command:
 
 ```sh
-Try it live: 
-php74 -dextension=modules/webview.so -f examples/tray_menu.php 
-{the icon should appear in your XFCE notification area.
+php74 -dextension=modules/webview.so examples/main.php
 ```
 
-GtkStatusIcon
+To try the system tray example instead:
+
+```sh
+php74 -dextension=modules/webview.so examples/tray_menu.php
+```
+
+The tray icon should appear in your desktop's notification area.
 
 # Screenshot
 

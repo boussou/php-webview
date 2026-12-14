@@ -11,4 +11,5 @@
 !LICENSE
 !README.md
 !*.png
-
+!/examples
+!/examples/**
