@@ -756,7 +756,7 @@ PHP_FUNCTION(webview_tray)
         }
         ZVAL_ZVAL(&tmp, *data, 1, 0);
         convert_to_string(&tmp);
-        action = estrdup(Z_STRVAL(&tmp));
+        action = estrdup(Z_STRVAL_P(&tmp));
         zval_dtor(&tmp);
         tray_append_item(label, action);
       }
@@ -903,7 +903,15 @@ PHP_FUNCTION(webview_watch)
 #endif
 
   php_stream *stream = NULL;
+#if PHP_MAJOR_VERSION >= 7
   php_stream_from_zval(stream, stream_zval); /* warns + RETURN_FALSE if not a stream */
+#else
+  /* PHP 5.6: the macro fetches the resource through a zval ** */
+  php_stream_from_zval(stream, &stream_zval);
+  if (stream == NULL) {
+    RETURN_FALSE;
+  }
+#endif
 
   int fd = -1;
   if (php_stream_cast(stream, PHP_STREAM_AS_FD, (void **)&fd, 0) != SUCCESS || fd < 0) {
@@ -971,7 +979,14 @@ PHP_FUNCTION(webview_unwatch)
 #endif
 
   php_stream *stream = NULL;
+#if PHP_MAJOR_VERSION >= 7
   php_stream_from_zval(stream, stream_zval);
+#else
+  php_stream_from_zval(stream, &stream_zval);
+  if (stream == NULL) {
+    RETURN_FALSE;
+  }
+#endif
 
   int fd = -1;
   if (php_stream_cast(stream, PHP_STREAM_AS_FD, (void **)&fd, 0) != SUCCESS || fd < 0) {

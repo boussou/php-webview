@@ -7,8 +7,11 @@ if test "$PHP_WEBVIEW" = "yes"; then
   dnl System tray menu support for the GTK backend: ayatana-appindicator3
   dnl (StatusNotifierItem). Detected automatically via pkg-config; when
   dnl the library is missing, webview_tray() simply warns at runtime.
+  dnl NOTE: $PKG_CONFIG may be unset in the generated configure script,
+  dnl so fall back to "pkg-config" from PATH.
+  AC_PATH_PROG([PKG_CONFIG], [pkg-config], [no])
   AC_MSG_CHECKING([for ayatana-appindicator3 (systray menu support)])
-  if $PKG_CONFIG --exists ayatana-appindicator3-0.1 2>/dev/null; then
+  if test "$PKG_CONFIG" != "no" && $PKG_CONFIG --exists ayatana-appindicator3-0.1 2>/dev/null; then
     AC_MSG_RESULT([yes])
     AC_DEFINE([HAVE_APPINDICATOR], [1],
               [Define to 1 if libayatana-appindicator3 is available])
