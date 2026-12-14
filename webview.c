@@ -12,6 +12,12 @@
 #include "php_webview.h"
 #include "webview.h"
 
+/* The extension targets PHP 8 exclusively (modern parameter parsing API,
+ * PHP 8 zval handling). */
+#if PHP_MAJOR_VERSION < 8
+#error "php_webview requires PHP 8.0 or later"
+#endif
+
 /* Debug output is gated behind WEBVIEW_DEBUG=1 in the environment. */
 static int wv_debug = 0;
 
@@ -116,9 +122,7 @@ static zend_function_entry webview_functions[] = {
 };
 
 zend_module_entry webview_module_entry = {
-#if ZEND_MODULE_API_NO >= 20010901
     STANDARD_MODULE_HEADER,
-#endif
     PHP_WEBVIEW_EXTNAME,
     webview_functions,
     PHP_MINIT(webview),
@@ -126,9 +130,7 @@ zend_module_entry webview_module_entry = {
     NULL,
     NULL,
     NULL,
-#if ZEND_MODULE_API_NO >= 20010901
     PHP_WEBVIEW_VERSION,
-#endif
     STANDARD_MODULE_PROPERTIES
 };
 
@@ -138,7 +140,6 @@ ZEND_GET_MODULE(webview)
 
 PHP_FUNCTION(webview)
 {
-#if PHP_MAJOR_VERSION >= 7
   char *url = NULL;
   size_t url_len = 0;
   char *cb = NULL;
@@ -146,39 +147,14 @@ PHP_FUNCTION(webview)
   char *title = NULL;
   size_t title_len = 0;
 
-  /* NOTE: the legacy zend_parse_parameters() "s" path is broken in some
-   * PHP 7.4 builds (heap corruption / segfault); use the modern macro
-   * API, which core extensions use and which is verified working here. */
+  /* Use the modern parameter parsing macro API (the only supported API
+   * on PHP 8). */
   ZEND_PARSE_PARAMETERS_START(2, 3)
     Z_PARAM_STRING(url, url_len)
     Z_PARAM_STRING(cb, cb_len)
     Z_PARAM_OPTIONAL
     Z_PARAM_STRING(title, title_len)
   ZEND_PARSE_PARAMETERS_END();
-#else
-  zval *urlStr = NULL;
-  zval *cbStr = NULL;
-  zval *titleStr = NULL;
-  char *url = NULL;
-  char *cb = NULL;
-  char *title = NULL;
-
-  if (zend_parse_parameters(ZEND_NUM_ARGS() TSRMLS_CC, "zz|z",
-        &urlStr, &cbStr, &titleStr) == FAILURE) {
-    return; /* zend_parse_parameters already reported the error */
-  }
-  if (Z_TYPE_P(urlStr) != IS_STRING || Z_TYPE_P(cbStr) != IS_STRING
-      || (titleStr != NULL && Z_TYPE_P(titleStr) != IS_STRING)) {
-    php_error_docref(NULL, E_WARNING,
-                     "webview() expects string arguments (url, callback[, title])");
-    RETURN_FALSE;
-  }
-  url = Z_STRVAL_P(urlStr);
-  cb = Z_STRVAL_P(cbStr);
-  if (titleStr != NULL) {
-    title = Z_STRVAL_P(titleStr);
-  }
-#endif
 
   /* Keep private copies: wv.url / wv.title are plain pointers and must
    * not reference zval buffers owned by the VM. */
@@ -230,28 +206,12 @@ PHP_FUNCTION(webview)
 
 PHP_FUNCTION(webview_eval)
 {
-#if PHP_MAJOR_VERSION >= 7
   char *script = NULL;
   size_t script_len = 0;
 
   ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_STRING(script, script_len)
   ZEND_PARSE_PARAMETERS_END();
-#else
-  zval *scr = NULL;
-  char *script = NULL;
-
-  if (zend_parse_parameters(ZEND_NUM_ARGS() TSRMLS_CC, "z",
-        &scr) == FAILURE) {
-    return; /* zend_parse_parameters already reported the error */
-  }
-  if (Z_TYPE_P(scr) != IS_STRING) {
-    php_error_docref(NULL, E_WARNING,
-                     "webview_eval() expects a string argument");
-    RETURN_FALSE;
-  }
-  script = Z_STRVAL_P(scr);
-#endif
 
   php_webview_eval(script);
 }
@@ -262,36 +222,16 @@ void my_cb(struct webview *w, const char *arg) {
   }
 
   zval p1;
-#if PHP_MAJOR_VERSION >= 7
   ZVAL_STRING(&p1, arg);
-#else
-  INIT_ZVAL(p1);
-  ZVAL_STRING(&p1, arg, 1);
-#endif
   zval retval;
   zval function_name;
-#if PHP_MAJOR_VERSION >= 7
   ZVAL_STRING(&function_name, cbFnName);
-#else
-  INIT_ZVAL(function_name);
-  ZVAL_STRING(&function_name, cbFnName, 1);
-#endif
 
-#if PHP_MAJOR_VERSION >= 7
   zval params[1];
   ZVAL_COPY(&params[0], &p1);
   if (call_user_function(CG(function_table), NULL, // no object
         &function_name, &retval, 1,
-        params TSRMLS_CC) == SUCCESS) {
-#else
-  zval **params;
-  zval *param_array[1];
-  param_array[0] = &p1;
-  params = param_array;
-  if (call_user_function(CG(function_table), NULL, // no object
-        &function_name, &retval, 1,
-        params TSRMLS_CC) == SUCCESS) {
-#endif
+        params) == SUCCESS) {
       //printf("Success returning from PHP\n");
       // If the PHP callback returned a string, execute it as JavaScript
       if (Z_TYPE_P(&retval) == IS_STRING) {
@@ -311,9 +251,7 @@ void my_cb(struct webview *w, const char *arg) {
 
   // free the zvals
   zval_dtor(&function_name);
-#if PHP_MAJOR_VERSION >= 7
   zval_dtor(&params[0]);
-#endif
   zval_dtor(&p1);
 }
 
@@ -340,23 +278,11 @@ void timer_cb() {
     zval retval;
     zval function_name;
 
-#if PHP_MAJOR_VERSION >= 7
     ZVAL_STRING(&function_name, timerCbFnStr);
-#else
-    INIT_ZVAL(function_name);
-    ZVAL_STRING(&function_name, timerCbFnStr, 1);
-#endif
 
-#if PHP_MAJOR_VERSION >= 7
     // Call the PHP timer callback function with no arguments
     if (call_user_function(CG(function_table), NULL,
-          &function_name, &retval, 0, NULL TSRMLS_CC) == SUCCESS) {
-#else
-    // For PHP 5.6, need to initialize retval
-    INIT_ZVAL(retval);
-    if (call_user_function(CG(function_table), NULL,
-          &function_name, &retval, 0, NULL TSRMLS_CC) == SUCCESS) {
-#endif
+          &function_name, &retval, 0, NULL) == SUCCESS) {
 
       if (wv_debug) {
         fprintf(stderr, "[DEBUG] Timer callback executed successfully\n");
@@ -391,7 +317,6 @@ void timer_cb() {
 // PHP function to set up a timer callback
 PHP_FUNCTION(webview_set_timer)
 {
-#if PHP_MAJOR_VERSION >= 7
   char *callback = NULL;
   size_t callback_len = 0;
   zend_long interval = 0;
@@ -400,22 +325,6 @@ PHP_FUNCTION(webview_set_timer)
     Z_PARAM_STRING(callback, callback_len)
     Z_PARAM_LONG(interval)
   ZEND_PARSE_PARAMETERS_END();
-#else
-  zval *callbackStr = NULL;
-  long interval = 0;
-  char *callback = NULL;
-
-  if (zend_parse_parameters(ZEND_NUM_ARGS() TSRMLS_CC, "zl",
-        &callbackStr, &interval) == FAILURE) {
-    RETURN_FALSE; /* zend_parse_parameters already reported the error */
-  }
-  if (Z_TYPE_P(callbackStr) != IS_STRING) {
-    php_error_docref(NULL, E_WARNING,
-                     "webview_set_timer(): callback must be a string");
-    RETURN_FALSE;
-  }
-  callback = Z_STRVAL_P(callbackStr);
-#endif
 
   if (interval <= 0) {
     php_error_docref(NULL, E_WARNING,
