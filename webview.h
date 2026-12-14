@@ -601,7 +601,16 @@ WEBVIEW_API int webview_init(struct webview *w) {
 #if !WEBKIT_CHECK_VERSION(2, 32, 0)
   webkit_settings_set_enable_accelerated_2d_canvas(settings, TRUE);
 #endif
-  webkit_settings_set_hardware_acceleration_policy(settings, WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS);
+  /* Hardware acceleration can be disabled with WEBVIEW_DISABLE_HW_ACCEL=1
+   * — a useful workaround when the GPU/EGL stack crashes WebKit (notably
+   * on hybrid NVIDIA graphics). */
+  if (getenv("WEBVIEW_DISABLE_HW_ACCEL") != NULL) {
+    webkit_settings_set_hardware_acceleration_policy(
+        settings, WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER);
+  } else {
+    webkit_settings_set_hardware_acceleration_policy(
+        settings, WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS);
+  }
   
   webkit_web_view_load_uri(WEBKIT_WEB_VIEW(w->priv.webview),
                            webview_check_url(w->url));

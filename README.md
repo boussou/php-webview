@@ -92,6 +92,21 @@ webview("file://" . getcwd() . "/index.html", "cb_from_webview");
 
 See [examples/tray_menu.php](examples/tray_menu.php) for a complete example.
 
+### Troubleshooting: startup segfault with a broken accessibility bus
+
+If the app segfaults right after startup and the console shows
+
+    atspi-WARNING: Couldn't register with accessibility bus: Did not receive a reply.
+
+then the session's AT-SPI accessibility registry is unresponsive and the
+ATK bridge (used by GTK/WebKit) crashes the process. Work around it by
+disabling the bridge:
+
+    NO_AT_BRIDGE=1 php74 -dextension=modules/webview.so -f main.php
+
+The proper fix is to restart the session's accessibility bus
+(`systemctl --user restart at-spi-dbus-bus`, or log out and back in).
+
 # Usage
 
 The procedure to build the extension differs from OS to OS.
