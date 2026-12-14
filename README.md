@@ -249,14 +249,14 @@ php -dextension=modules/webview.so -f examples/main_with_timer.php
 
 currently on arch it is php74:
 ```sh
-php74 -dextension=modules/webview.so -f examples/main.php 
-php74 -dextension=modules/webview.so -f examples/main_with_timer.php 
+php74 -n -dextension=modules/webview.so -f examples/main.php 
+php74 -n -dextension=modules/webview.so -f examples/main_with_timer.php 
 ```
 
 To try the system tray example instead:
 
 ```sh
-php74 -dextension=modules/webview.so examples/tray_menu.php
+php74 -n -dextension=modules/webview.so examples/tray_menu.php
 ```
 
 The tray icon should appear in your desktop's notification area.

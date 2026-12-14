@@ -45,11 +45,9 @@ function cb_from_webview($arg) {
 
     // Return JavaScript based on action
     if ($action === 'alert') {
-      return "console.log('PHP callback returned successfully'); alert("
-        . js("Alert action processed! Message: " . $message) . ");";
+      return "console.log('PHP callback returned successfully'); alert(". js("Alert action processed! Message: " . $message) . ");";
     } else {
-      return "console.log('PHP callback returned successfully'); alert("
-        . js("Unknown action: " . $action) . ");";
+      return "console.log('PHP callback returned successfully'); alert(". js("Unknown action: " . $action) . ");";
     }
   } else {
     echo "[DEBUG] Failed to parse JSON, treating as plain text\n";
@@ -64,8 +62,7 @@ function cb_from_webview($arg) {
     webview_eval("document.body.innerHTML += " . js($fragment) . ";");
 
     // Return JavaScript to execute
-    return "console.log('PHP callback returned successfully'); alert("
-      . js("Callback successful! Arg was: " . $arg) . ");";
+    return "console.log('PHP callback returned successfully'); alert(" . js("Callback successful! Arg was: " . $arg) . ");";
   }
 }
 
@@ -82,3 +79,4 @@ echo "[DEBUG] Starting webview...\n";
 webview("file://" . __DIR__ . "/index.html", "cb_from_webview", "My Custom PHP WebView", __DIR__ . "/app-icon.png");
 
 echo "[DEBUG] Webview finished.\n";
+
