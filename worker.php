@@ -28,12 +28,21 @@
  */
 
 function emit(array $msg) {
-    fwrite(STDOUT, json_encode($msg) . "\n");
+    /* @: a dead parent turns the pipe into a write error (POSIX: SIGPIPE
+     * may be ignored by PHP; Windows: plain write failure) — the EOF /
+     * ppid checks below are what actually end the worker. */
+    @fwrite(STDOUT, json_encode($msg) . "\n");
     fflush(STDOUT);
 }
 
 function parent_alive($orig_ppid) {
-    return function_exists('posix_getppid') && posix_getppid() === $orig_ppid;
+  	/* Cross-platform (Windows / macOS specific) */
+    if (!function_exists('posix_getppid')) {
+        /* Windows has no posix_getppid(): rely on the stdin-pipe EOF
+         * guarantee instead (parent death closes the write end). */
+        return true;
+    }
+    return posix_getppid() === $orig_ppid;
 }
 
 $ppid = function_exists('posix_getppid') ? posix_getppid() : 0;

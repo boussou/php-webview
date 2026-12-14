@@ -18,6 +18,12 @@
  * process/streams (unwatch, fclose, proc_close, proc_open) is deferred to
  * the demo_pump() timer callback, which runs between loop iterations —
  * outside dispatch — where it is trivially safe.
+ *
+ * Portability: webview_watch() (GLib IO watches) exists only on the GTK
+ * backend. Where it is unavailable (Cocoa/WinAPI builds) it returns
+ * false and demo_pump() falls back to draining the pipes on its timer
+ * tick instead (~250ms cadence while UI events flow — mouse movement
+ * etc.; not guaranteed while completely idle).
  */
 
 if (!function_exists('json_encode')) {
@@ -51,9 +57,10 @@ $graceful_exit = false;  /* worker said bye/exiting/aborted */
 $pending_respawn = false;
 $respawns = 0;
 $quitting = false;
+$watch_ok = false;       /* did webview_watch() register the stdout pipe? Cross-platform (Windows /macOS specific) */
 
 function start_worker() {
-    global $proc, $P, $worker_alive, $graceful_exit;
+    global $proc, $P, $worker_alive, $graceful_exit, $watch_ok;
     $proc = proc_open([PHP_BINARY, __DIR__ . '/worker.php'],
         [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
     if (!is_resource($proc)) {
@@ -65,8 +72,13 @@ function start_worker() {
     stream_set_blocking($pipes[2], false);
     $worker_alive = true;
     $graceful_exit = false;
-    webview_watch($pipes[1], 'on_worker_stdout');
-    webview_watch($pipes[2], 'on_worker_stderr');
+    $watch_ok = webview_watch($pipes[1], 'on_worker_stdout');
+    if (!$watch_ok) {  
+	    /* Cross-platform (Windows / macOS specific) */   
+        echo ts() . " [DEMO] IO watches unavailable on this backend — "
+            . "falling back to timer polling\n";
+    }
+    webview_watch($pipes[2], 'on_worker_stderr'); /* best effort */
     return true;
 }
 
@@ -103,20 +115,12 @@ function send_to_worker(array $msg) {
     return $ok;
 }
 
-/* ---- watch callbacks: log + flag only, never touch fds/processes ---- */
+/* ---- pipe draining (shared by watch callbacks and the polling fallback) */
 
-function on_worker_stdout($cond, $fd) {
-    global $P, $worker_alive, $graceful_exit, $pending_respawn;
+function drain_worker_pipes() {
+    global $P, $worker_alive, $graceful_exit;
 
-    if ($cond & WORKER_ERROR) {
-        echo ts() . " [worker] PIPE ERROR\n";
-    }
-    if ($cond & WORKER_HUP) {
-        echo ts() . " [worker] stdout EOF\n";
-        $worker_alive = false; /* if a bye/exiting line follows, it will
-                                  set $graceful_exit during the drain below */
-    }
-
+    /* stdout */
     while (true) {
         $line = fgets($P[1]);
         if ($line === false || $line === null || $line === '') {
@@ -138,6 +142,37 @@ function on_worker_stdout($cond, $fd) {
          * blocks the loop (see php_webview_eval in webview.c). */
         webview_eval("onWorkerEvent(" . js($line) . ");");
     }
+	
+    if (feof($P[1])) {
+        $worker_alive = false; /* EOF: worker gone (detected without a watch) */
+    }
+
+    /* stderr (diagnostics only) */
+	/* Cross-platform (Windows / macOS specific) */
+    while (true) { 
+        $line = fgets($P[2]);
+        if ($line === false || $line === null || $line === '') {
+            break;
+        }
+        echo ts() . " [worker:stderr] " . trim($line) . "\n";
+    }
+}
+
+/* ---- watch callbacks: log + flag only, never touch fds/processes ---- */
+function on_worker_stdout($cond, $fd) {
+    global $worker_alive, $graceful_exit, $pending_respawn;
+
+    if ($cond & WORKER_ERROR) {
+        echo ts() . " [worker] PIPE ERROR\n";
+    }
+    if ($cond & WORKER_HUP) {
+        echo ts() . " [worker] stdout EOF\n";
+        $worker_alive = false; /* if a bye/exiting line follows, it will
+                                  set $graceful_exit during the drain below */
+    }
+
+	// Cross-platform (Windows / macOS specific) 
+    drain_worker_pipes();
 
     /* Unexpected death (HUP without a farewell message): ask the pump to
      * respawn — deferred, because we are inside a dispatch callback. */
@@ -178,7 +213,20 @@ function cb_from_webview($arg) {
 /* ---- deferred housekeeping: runs between loop iterations ---- */
 
 function demo_pump() {
-    global $pending_respawn, $quitting, $respawns;
+    global $pending_respawn, $quitting, $respawns, $watch_ok, $P, $worker_alive, $graceful_exit;
+
+	/* Cross-platform (Windows / macOS specific) */
+    if (!$watch_ok && $P !== null && !$quitting) {
+        /* Polling fallback (backend without IO watches): drain on the
+         * timer tick. The tick only happens while UI events flow (mouse
+         * movement, paints...), so this is best-effort, not guaranteed
+         * while completely idle. */
+        drain_worker_pipes();
+        if (!$worker_alive && !$graceful_exit) {
+            $pending_respawn = true;
+        }
+    }
+
     if ($pending_respawn && !$quitting) {
         $pending_respawn = false;
         if ($respawns < 5) {

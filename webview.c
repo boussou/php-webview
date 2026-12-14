@@ -31,7 +31,10 @@ char *timerCbFnStr = NULL;
 int timer_interval_ms = 0;
 long last_timer_call = 0;
 
+#if defined(WEBVIEW_GTK)
 /* --- stream watch registry (webview_watch / webview_unwatch) -----------
+ * GLib-based IO watches exist only on the GTK backend; on Cocoa/WinAPI
+ * builds webview_watch()/webview_unwatch() are stubs (see bottom).
  * Each entry owns a heap-allocated record so the registry array can be
  * realloc'd without invalidating the gpointer handed to GLib. */
 typedef struct {
@@ -45,6 +48,7 @@ typedef struct {
 static webview_watch_t **watches = NULL;
 static int watches_len = 0;
 static int watches_cap = 0;
+#endif /* WEBVIEW_GTK */
 
 void my_cb(struct webview *w, const char *arg);
 void timer_cb();
@@ -113,6 +117,7 @@ PHP_MINIT_FUNCTION(webview)
 
 PHP_MSHUTDOWN_FUNCTION(webview)
 {
+#if defined(WEBVIEW_GTK)
   int i;
   for (i = 0; i < watches_len; i++) {
     webview_watch_t *wt = watches[i];
@@ -130,6 +135,7 @@ PHP_MSHUTDOWN_FUNCTION(webview)
     watches = NULL;
   }
   watches_cap = 0;
+#endif /* WEBVIEW_GTK */
   return SUCCESS;
 }
 
@@ -521,6 +527,7 @@ PHP_FUNCTION(webview_set_timer)
  * are suppressed; readable events always fire.
  */
 
+#if defined(WEBVIEW_GTK)
 static gboolean webview_io_watch_cb(GIOChannel *source, GIOCondition condition,
                                     gpointer data) {
   webview_watch_t *wt = (webview_watch_t *)data;
@@ -714,3 +721,23 @@ PHP_FUNCTION(webview_unwatch)
                    "webview_unwatch(): no watch registered for fd %d", fd);
   RETURN_FALSE;
 }
+
+#else /* !WEBVIEW_GTK: the Cocoa and WinAPI backends have no GLib IO watches */
+
+PHP_FUNCTION(webview_watch)
+{
+  php_error_docref(NULL, E_WARNING,
+                   "webview_watch(): IO watches are only implemented on the "
+                   "GTK backend; fall back to webview_set_timer() polling");
+  RETURN_FALSE;
+}
+
+PHP_FUNCTION(webview_unwatch)
+{
+  php_error_docref(NULL, E_WARNING,
+                   "webview_unwatch(): IO watches are only implemented on the "
+                   "GTK backend");
+  RETURN_FALSE;
+}
+
+#endif /* WEBVIEW_GTK */

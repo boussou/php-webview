@@ -106,6 +106,13 @@ while (true) {
 4. *Worker dies unexpectedly*: the parent sees the stdout EOF/HUP without a farewell message and **respawns** it (capped at 5 restarts). Respawn is deferred to the `webview_set_timer()` pump so process/stream teardown always happens *outside* the main-loop dispatch.
 5. *Liveness (optional)*: the `ping`/`pong` action is implemented for heartbeat monitoring; a hung (not dead) worker is only detectable this way.
 
+### Cross-platform notes (Windows / macOS)
+
+- **Protocol & lifecycle: portable.** `proc_open()`, JSON-line pipes, blocking `fgets(STDIN)` and the stdin-EOF guarantee work on all three backends. On Windows there is no `posix_getppid()`, so the worker's orphan check degrades to "always alive" and the EOF guarantee carries the lifecycle (TerminateProcess/taskkill close the handles exactly like a POSIX kill). Writes to a dead parent are suppressed (`@fwrite`) instead of dying on SIGPIPE/write errors.
+- **`webview_watch()`: GTK backend only.** It is built on GLib (`g_io_add_watch`), which only exists in the GTK build. On Cocoa/WinAPI builds the functions are compile-safe stubs that return `false`, and `worker_demo.php` automatically falls back to **timer polling** (`webview_set_timer` + non-blocking `fgets` drain + `feof()` for death detection) at ~250 ms cadence while UI events flow — best-effort, not guaranteed while completely idle. A future native port could use `NSFileHandle`/CFRunLoop sources on macOS and a watcher thread + `PostMessage` (waking `GetMessage`) on Windows; the backend already exposes `webview_dispatch()` for exactly that kind of wake-up.
+- **`webview_eval()` semantics differ per backend.** GTK: fire-and-forget async (this repo's fix — no blocking spin, no `js_busy` deadlock). Cocoa: `evaluateJavaScript:completionHandler:` with a NULL handler — already async. WinAPI: **synchronous** IE `IHTMLDocument2` eval — it blocks the UI thread while the script runs, so keep page-side JS short there.
+- The Mac/Windows builds of these changes have not been tested on real hardware.
+
 Working example: `worker_demo.php` (parent), `worker.php` (worker), `worker_demo.html` (page with a progress bar, a **Start job** button that dispatches through the JS→PHP bridge, and a Ping button). Every worker event is echoed back through the bridge so the terminal log proves the JS ran. Run it with:
 
 ```sh
