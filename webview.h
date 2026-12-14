@@ -651,6 +651,18 @@ WEBVIEW_API int webview_init(struct webview *w) {
   w->priv.window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
   gtk_window_set_title(GTK_WINDOW(w->priv.window), w->title);
 
+  /* Distinctive WM_CLASS so desktop panels keep the window icon set
+   * below. Panels (e.g. XFCE's window buttons, via libwnck) resolve a
+   * window's icon by WM_CLASS through the icon theme first; PHP's
+   * default class "php"/"Php" matches a php.svg icon in common themes
+   * (Numix & co.), which then replaces the _NET_WM_ICON we set here
+   * with the PHP logo in the taskbar. A class that matches nothing in
+   * the theme lets the explicit window icon win. */
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  gtk_window_set_wmclass(GTK_WINDOW(w->priv.window),
+                         "php-webview", "Php-webview");
+  G_GNUC_END_IGNORE_DEPRECATIONS
+
   if (w->icon != NULL && w->icon[0] != '\0') {
     GdkPixbuf *icon_pixbuf =
         gdk_pixbuf_new_from_file_at_size(w->icon, 128, 128, NULL);
