@@ -190,6 +190,11 @@ WEBVIEW_API void webview_print_log(const char *s);
 /* System tray menu (GTK backend, requires libayatana-appindicator3 at
  * build time; the functions are simply not compiled otherwise). */
 WEBVIEW_API void webview_tray_init(struct webview *w, const char *icon);
+/* Same as webview_tray_init() but deferred to an idle callback, so the
+ * indicator/menu/dbusmenu setup runs inside the GTK main loop instead
+ * of before it (required for correct GTK window state). */
+WEBVIEW_API void webview_tray_init_async(struct webview *w,
+                                         const char *icon);
 WEBVIEW_API void webview_tray_set_items(struct webview *w, char **labels,
                                         char **actions, int count);
 
@@ -370,15 +375,31 @@ static void tray_custom_item_cb(GtkMenuItem *item, gpointer arg) {
   }
 }
 
-static void tray_toggle_cb(GtkMenuItem *item, gpointer arg) {
-  struct webview *w = (struct webview *)arg;
-  (void)item;
+/* Show the window if hidden, hide it otherwise. */
+static void tray_toggle_window(struct webview *w) {
   if (gtk_widget_get_visible(w->priv.window)) {
     gtk_widget_hide(w->priv.window);
   } else {
     gtk_widget_show(w->priv.window);
     gtk_window_present(GTK_WINDOW(w->priv.window));
   }
+}
+
+static void tray_toggle_cb(GtkMenuItem *item, gpointer arg) {
+  (void)item;
+  tray_toggle_window((struct webview *)arg);
+}
+
+/* Left-click on the tray icon itself: the host calls the SNI
+ * Activate(x, y) method, which ayatana forwards as the
+ * "activate" signal. Connecting a handler is also what prevents
+ * the panel from falling back to popping up the menu instead. */
+static void tray_icon_activate_cb(AppIndicator *indicator, gint x, gint y,
+                                  gpointer arg) {
+  (void)indicator;
+  (void)x;
+  (void)y;
+  tray_toggle_window((struct webview *)arg);
 }
 
 static void tray_quit_cb(GtkMenuItem *item, gpointer arg) {
@@ -482,11 +503,43 @@ WEBVIEW_API void webview_tray_init(struct webview *w, const char *icon) {
   app_indicator_set_icon_full(tray_indicator, icon_name, w->title);
   tray_build_menu(w);
 
+  /* Clicking the tray icon toggles the window instead of showing
+   * the menu (see tray_icon_activate_cb above). */
+  g_signal_connect(tray_indicator, APP_INDICATOR_SIGNAL_ACTIVATE_EVENT,
+                   G_CALLBACK(tray_icon_activate_cb), w);
+
   /* Closing the window now hides it to the tray instead of quitting. */
   if (w->priv.window != NULL) {
     g_signal_connect(w->priv.window, "delete-event",
                      G_CALLBACK(tray_window_delete_cb), w);
   }
+}
+
+/* Deferred initialisation: creating the indicator, parsing the menu and
+ * exporting the dbusmenu object must happen while the GTK main loop is
+ * running, and after the window's initial map/paint burst. Setting all
+ * of this up before the loop starts (or during the very first loop
+ * iterations, while GTK is still mapping the toplevel) corrupts the
+ * window update freeze/thaw bookkeeping (Gdk-CRITICAL assertions and,
+ * depending on timing and the graphics stack, crashes). A short timeout
+ * lets the first frames settle; the delay is imperceptible. */
+static char *tray_pending_icon = NULL;
+
+static gboolean webview_tray_idle_cb(gpointer data) {
+  struct webview *w = (struct webview *)data;
+  if (tray_indicator == NULL) {
+    webview_tray_init(w, tray_pending_icon);
+  }
+  g_free(tray_pending_icon);
+  tray_pending_icon = NULL;
+  return FALSE; /* run once */
+}
+
+WEBVIEW_API void webview_tray_init_async(struct webview *w,
+                                         const char *icon) {
+  g_free(tray_pending_icon);
+  tray_pending_icon = (icon != NULL) ? g_strdup(icon) : NULL;
+  g_timeout_add(250, webview_tray_idle_cb, w);
 }
 #endif /* HAVE_APPINDICATOR */
 

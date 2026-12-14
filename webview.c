@@ -131,7 +131,9 @@ static void tray_apply(void) {
   webview_tray_set_items(&wv, tray_item_labels, tray_item_actions,
                          tray_item_count);
   if (!tray_active) {
-    webview_tray_init(&wv, tray_icon_alloc);
+    /* Deferred to an idle so the indicator setup runs inside the GTK
+     * main loop (see webview_tray_init_async in webview.h). */
+    webview_tray_init_async(&wv, tray_icon_alloc);
     tray_active = 1;
   }
 }

@@ -57,6 +57,14 @@ pkg-config; on Debian/Ubuntu install the `libayatana-appindicator3-0.1`
 dev package and rebuild to enable it. Without it, `webview_tray()`
 simply emits a warning.
 
+The desktop must also run a StatusNotifier host for the icon to appear:
+KDE and GNOME (with the AppIndicator extension) provide one; XFCE needs
+the "Status Notifier" panel plugin (e.g. the `xfce4-statusnotifier-plugin`
+package on Debian/Ubuntu, or build it from
+https://gitlab.xfce.org/panel-plugins/xfce4-statusnotifier-plugin with
+`./autogen.sh && ./configure --prefix=/usr --enable-maintainer-mode &&
+make && sudo make install`, then add it via Panel Preferences → Items).
+
 ```php
 webview_tray("/path/to/tray-icon.png", [
   "Reload page" => "location.reload();",
@@ -74,6 +82,8 @@ webview("file://" . getcwd() . "/index.html", "cb_from_webview");
   entry evaluates its JavaScript in the page.
 - The menu always ends with the built-in **Show / Hide window** and
   **Quit** entries.
+- **Left-clicking the tray icon** toggles the window (show/hide);
+  right-clicking (or the menu) still opens the menu.
 - While the tray is active, closing the window hides it to the tray
   instead of quitting the application.
 - `webview_tray()` may be called before `webview()` or from inside a
