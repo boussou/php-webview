@@ -10,6 +10,8 @@
 !.gitignore
 !LICENSE
 !README.md
+!footprint_comparison.md
+!php-js-bridge-info.md
 !*.png
 !/examples
 !/examples/**
