@@ -10,7 +10,7 @@ PHP has always been a server side HTML preprocessor language.  Since it has a hu
 
 This repository makes WebView available as a PHP extension.  The extension provides:
 
-- `webview($url, $callback[, $title])` — opens the window and runs the blocking main loop.
+- `webview($url, $callback[, $title[, $icon[, $width, $height]]])` — opens the window and runs the blocking main loop.
 - `webview_eval($js)` — evaluates JavaScript in the page. Fire-and-forget (async): it never blocks the loop, and WebKit executes the calls in order.
 - `webview_set_timer($callback, $interval_ms)` — calls a PHP function from the main loop at a fixed interval; a string returned by the callback is evaluated as JS.
 - `webview_watch($stream, $callback)` / `webview_unwatch($stream)` — wakes the main loop when a PHP stream (typically a `proc_open()` pipe) becomes readable and runs the PHP callback. The callback receives `($cond, $fd)` where `$cond` is a normalized bitmask (readable=1, prior=2, error=4, hangup/EOF=8, nval=16) — stable across glib versions, since glib ≥ 2.90 redefined `GIOCondition` as raw poll bits.
@@ -37,13 +37,13 @@ The callback function can choose to call `webview_eval()` as shown above.  Whate
 
 The callback function acts as a bridge between Javascript and PHP and may be called using JSON string as argument and may indicate the context of call (such as onload, onclick etc.) and corresponding data for the request or callback.
 
-### Window title and icon
+### Window title, icon and size
 
-`webview()` accepts two optional extra parameters after the callback:
+`webview()` accepts four optional extra parameters after the callback:
 
 ```php
-webview($url, "cb_from_webview", "My App", "/path/to/icon.png");
-//      url      callback          title        icon (optional)
+webview($url, "cb_from_webview", "My App", "/path/to/icon.png", 1024, 768);
+//      url      callback          title        icon (optional)  width  height
 ```
 
 - 3rd parameter: window title (default: "Webview on PHP").
@@ -51,6 +51,10 @@ webview($url, "cb_from_webview", "My App", "/path/to/icon.png");
   (title bar / taskbar). On Linux the GTK backend loads it with GDK-Pixbuf;
   on the other platforms the parameter is currently ignored. If the file is
   missing or unreadable, the window simply opens without a custom icon.
+- 5th / 6th parameters: initial window size in pixels (default: 800x600).
+  Omit them or pass `0` to keep the defaults. On Linux/GTK the size is the
+  window's default (resizable) size; on Windows and macOS it sets the
+  startup window rect.
 
 ### System tray menu (Linux)
 

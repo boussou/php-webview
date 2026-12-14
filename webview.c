@@ -197,6 +197,8 @@ ZEND_BEGIN_ARG_INFO_EX(arginfo_webview, 0, 0, 2)
   ZEND_ARG_INFO(0, callback)
   ZEND_ARG_INFO(0, title)
   ZEND_ARG_INFO(0, icon)
+  ZEND_ARG_INFO(0, width)
+  ZEND_ARG_INFO(0, height)
 ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_INFO(arginfo_webview_eval, 0)
@@ -255,9 +257,10 @@ ZEND_GET_MODULE(webview)
 
 /* Shared setup for webview(): keep private NUL-terminated
  * copies of the arguments (struct webview holds plain char* pointers and
- * must never reference zval buffers) and wire the JS->PHP callback. */
+ * must never reference zval buffers) and wire the JS->PHP callback.
+ * width/height <= 0 keep the defaults set in the wv initializer. */
 static void wv_setup(const char *url, const char *cb, const char *title,
-                     const char *icon) {
+                     const char *icon, long width, long height) {
   if (url_alloc != NULL) {
     efree(url_alloc);
   }
@@ -280,6 +283,16 @@ static void wv_setup(const char *url, const char *cb, const char *title,
     }
     icon_alloc = estrdup(icon);
     wv.icon = icon_alloc;
+  }
+
+  /* Optional window size in pixels; the backends apply them in
+   * webview_init() (GTK default size / fixed size request, Win32
+   * startup rect, Cocoa window frame). */
+  if (width > 0) {
+    wv.width = (int)width;
+  }
+  if (height > 0) {
+    wv.height = (int)height;
   }
 
   if (cbFnName != NULL) {
@@ -307,16 +320,20 @@ PHP_FUNCTION(webview)
   size_t title_len = 0;
   char *icon = NULL;
   size_t icon_len = 0;
+  long width = 0;
+  long height = 0;
 
   /* NOTE: the legacy zend_parse_parameters() "s" path is broken in some
    * PHP 7.4 builds (heap corruption / segfault); use the modern macro
    * API, which core extensions use and which is verified working here. */
-  ZEND_PARSE_PARAMETERS_START(2, 4)
+  ZEND_PARSE_PARAMETERS_START(2, 6)
     Z_PARAM_STRING(url, url_len)
     Z_PARAM_STRING(cb, cb_len)
     Z_PARAM_OPTIONAL
     Z_PARAM_STRING(title, title_len)
     Z_PARAM_STRING(icon, icon_len)
+    Z_PARAM_LONG(width)
+    Z_PARAM_LONG(height)
   ZEND_PARSE_PARAMETERS_END();
 #else
   zval *urlStr = NULL;
@@ -327,17 +344,19 @@ PHP_FUNCTION(webview)
   char *cb = NULL;
   char *title = NULL;
   char *icon = NULL;
+  long width = 0;
+  long height = 0;
 
-  if (zend_parse_parameters(ZEND_NUM_ARGS() TSRMLS_CC, "zz|zz",
-        &urlStr, &cbStr, &titleStr, &iconStr) == FAILURE) {
+  if (zend_parse_parameters(ZEND_NUM_ARGS() TSRMLS_CC, "zz|zzll",
+        &urlStr, &cbStr, &titleStr, &iconStr, &width, &height) == FAILURE) {
     return; /* zend_parse_parameters already reported the error */
   }
   if (Z_TYPE_P(urlStr) != IS_STRING || Z_TYPE_P(cbStr) != IS_STRING
       || (titleStr != NULL && Z_TYPE_P(titleStr) != IS_STRING)
       || (iconStr != NULL && Z_TYPE_P(iconStr) != IS_STRING)) {
     php_error_docref(NULL, E_WARNING,
-                     "webview() expects string arguments "
-                     "(url, callback[, title[, icon]])");
+                     "webview() expects url, callback (strings), "
+                     "title, icon (strings) and width, height (integers)");
     RETURN_FALSE;
   }
   url = Z_STRVAL_P(urlStr);
@@ -350,7 +369,7 @@ PHP_FUNCTION(webview)
   }
 #endif
 
-  wv_setup(url, cb, title, icon);
+  wv_setup(url, cb, title, icon, width, height);
 
   if (webview_init(&wv) != 0) {
     php_error_docref(NULL, E_WARNING,
