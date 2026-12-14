@@ -24,6 +24,7 @@ static int wv_running = 0;
  * zval buffers owned by the VM, which die with the function frame. */
 static char *url_alloc = NULL;
 static char *title_alloc = NULL;
+static char *icon_alloc = NULL;
 static char *cbFnName = NULL;
 
 char *timerCbFnStr = NULL;
@@ -97,6 +98,7 @@ ZEND_BEGIN_ARG_INFO_EX(arginfo_webview, 0, 0, 2)
   ZEND_ARG_INFO(0, url)
   ZEND_ARG_INFO(0, callback)
   ZEND_ARG_INFO(0, title)
+  ZEND_ARG_INFO(0, icon)
 ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_INFO(arginfo_webview_eval, 0)
@@ -145,38 +147,48 @@ PHP_FUNCTION(webview)
   size_t cb_len = 0;
   char *title = NULL;
   size_t title_len = 0;
+  char *icon = NULL;
+  size_t icon_len = 0;
 
   /* NOTE: the legacy zend_parse_parameters() "s" path is broken in some
    * PHP 7.4 builds (heap corruption / segfault); use the modern macro
    * API, which core extensions use and which is verified working here. */
-  ZEND_PARSE_PARAMETERS_START(2, 3)
+  ZEND_PARSE_PARAMETERS_START(2, 4)
     Z_PARAM_STRING(url, url_len)
     Z_PARAM_STRING(cb, cb_len)
     Z_PARAM_OPTIONAL
     Z_PARAM_STRING(title, title_len)
+    Z_PARAM_STRING(icon, icon_len)
   ZEND_PARSE_PARAMETERS_END();
 #else
   zval *urlStr = NULL;
   zval *cbStr = NULL;
   zval *titleStr = NULL;
+  zval *iconStr = NULL;
   char *url = NULL;
   char *cb = NULL;
   char *title = NULL;
+  char *icon = NULL;
 
-  if (zend_parse_parameters(ZEND_NUM_ARGS() TSRMLS_CC, "zz|z",
-        &urlStr, &cbStr, &titleStr) == FAILURE) {
+  if (zend_parse_parameters(ZEND_NUM_ARGS() TSRMLS_CC, "zz|zz",
+        &urlStr, &cbStr, &titleStr, &iconStr) == FAILURE) {
     return; /* zend_parse_parameters already reported the error */
   }
   if (Z_TYPE_P(urlStr) != IS_STRING || Z_TYPE_P(cbStr) != IS_STRING
-      || (titleStr != NULL && Z_TYPE_P(titleStr) != IS_STRING)) {
+      || (titleStr != NULL && Z_TYPE_P(titleStr) != IS_STRING)
+      || (iconStr != NULL && Z_TYPE_P(iconStr) != IS_STRING)) {
     php_error_docref(NULL, E_WARNING,
-                     "webview() expects string arguments (url, callback[, title])");
+                     "webview() expects string arguments "
+                     "(url, callback[, title[, icon]])");
     RETURN_FALSE;
   }
   url = Z_STRVAL_P(urlStr);
   cb = Z_STRVAL_P(cbStr);
   if (titleStr != NULL) {
     title = Z_STRVAL_P(titleStr);
+  }
+  if (iconStr != NULL) {
+    icon = Z_STRVAL_P(iconStr);
   }
 #endif
 
@@ -194,6 +206,16 @@ PHP_FUNCTION(webview)
     }
     title_alloc = estrdup(title);
     wv.title = title_alloc;
+  }
+
+  /* Optional window icon (path to a PNG/SVG file); NULL keeps the
+   * default. The GTK backend loads it in webview_init(). */
+  if (icon != NULL) {
+    if (icon_alloc != NULL) {
+      efree(icon_alloc);
+    }
+    icon_alloc = estrdup(icon);
+    wv.icon = icon_alloc;
   }
 
   if (cbFnName != NULL) {
