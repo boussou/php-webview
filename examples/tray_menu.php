@@ -16,9 +16,9 @@ function cb_from_webview($arg) {
 // Tray icon (path to a PNG/SVG; null would fall back to the window icon,
 // then to a default themed icon) and custom menu entries. Each entry maps
 // a menu label to JavaScript evaluated in the page when the entry is
-// clicked. The menu always ends with the built-in "Show / Hide window"
-// and "Quit" entries, and closing the window hides it to the tray while
-// the tray is active.
+// clicked. The menu starts with the built-in "Show / Hide window"
+// and ends with the built-in "Quit" entries, and closing the window
+// hides it to the tray while the tray is active.
 webview_tray(__DIR__ . "/app-icon.png", [
   "Reload page" => "location.reload();",
   "Say hello"   => "alert('Hello from the tray menu!');",

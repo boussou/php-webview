@@ -629,8 +629,8 @@ PHP_FUNCTION(webview_set_timer)
 // $items : associative array of label => javascript; each menu entry,
 //          when clicked, evaluates its JavaScript in the page.
 //
-// The menu always ends with the built-in "Show / Hide window" and
-// "Quit" entries. While the tray is active, closing the window hides
+// The menu starts with the built-in "Show / Hide window" and ends with
+// "Quit". While the tray is active, closing the window hides
 // it to the tray instead of quitting.
 PHP_FUNCTION(webview_tray)
 {

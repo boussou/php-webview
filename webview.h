@@ -423,6 +423,15 @@ static void tray_build_menu(struct webview *w) {
   GList *it;
   GtkWidget *menu = gtk_menu_new();
 
+  GtkWidget *toggle = gtk_menu_item_new_with_label("Show / Hide window");
+  g_signal_connect(toggle, "activate", G_CALLBACK(tray_toggle_cb), w);
+  gtk_menu_shell_append(GTK_MENU_SHELL(menu), toggle);
+
+  if (tray_items != NULL) {
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu),
+                          gtk_separator_menu_item_new());
+  }
+
   for (it = tray_items; it != NULL; it = it->next) {
     struct tray_item *ti = (struct tray_item *)it->data;
     GtkWidget *item = gtk_menu_item_new_with_label(ti->label);
@@ -430,15 +439,6 @@ static void tray_build_menu(struct webview *w) {
     g_signal_connect(item, "activate", G_CALLBACK(tray_custom_item_cb), w);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
   }
-  if (tray_items != NULL) {
-    gtk_menu_shell_append(GTK_MENU_SHELL(menu),
-                          gtk_separator_menu_item_new());
-  }
-
-  GtkWidget *toggle = gtk_menu_item_new_with_label("Show / Hide window");
-  g_signal_connect(toggle, "activate", G_CALLBACK(tray_toggle_cb), w);
-  gtk_menu_shell_append(GTK_MENU_SHELL(menu), toggle);
-
   gtk_menu_shell_append(GTK_MENU_SHELL(menu),
                         gtk_separator_menu_item_new());
 

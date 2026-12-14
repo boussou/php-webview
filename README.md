@@ -100,8 +100,8 @@ webview("file://" . __DIR__ . "/index.html", "cb_from_webview");
   window icon (4th parameter of `webview()`), then to a default themed icon.
 - `$items`: associative array `label => javascript`; clicking a menu
   entry evaluates its JavaScript in the page.
-- The menu always ends with the built-in **Show / Hide window** and
-  **Quit** entries.
+- The menu starts with the built-in **Show / Hide window** and ends
+  with **Quit**.
 - **Left-clicking the tray icon** toggles the window (show/hide);
   right-clicking (or the menu) still opens the menu.
 - While the tray is active, closing the window hides it to the tray
