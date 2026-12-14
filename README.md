@@ -72,7 +72,16 @@ make
 
 Once the `.so` file is successfully built, you can invoke the sample by using the following command:
 
-`php -dextension=modules/webview.so -f main.php`
+```sh
+php -dextension=modules/webview.so -f examples/main.php 
+php -dextension=modules/webview.so -f examples/main_with_timer.php 
+```
+
+currently on arch it is php74:
+```sh
+php74 -dextension=modules/webview.so -f examples/main.php 
+php74 -dextension=modules/webview.so -f examples/main_with_timer.php 
+```
 
 # Screenshot
 
