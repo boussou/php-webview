@@ -32,6 +32,21 @@ The callback function can choose to call `webview_eval()` as shown above.  Whate
 
 The callback function acts as a bridge between Javascript and PHP and may be called using JSON string as argument and may indicate the context of call (such as onload, onclick etc.) and corresponding data for the request or callback.
 
+### Window title and icon
+
+`webview()` accepts two optional extra parameters after the callback:
+
+```php
+webview($url, "cb_from_webview", "My App", "/path/to/icon.png");
+//      url      callback          title        icon (optional)
+```
+
+- 3rd parameter: window title (default: "Webview on PHP").
+- 4th parameter: path to an image file (PNG, SVG, ...) used as the window icon
+  (title bar / taskbar). On Linux the GTK backend loads it with GDK-Pixbuf;
+  on the other platforms the parameter is currently ignored. If the file is
+  missing or unreadable, the window simply opens without a custom icon.
+
 # Usage
 
 The procedure to build the extension differs from OS to OS.

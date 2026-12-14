@@ -75,7 +75,10 @@ echo "[DEBUG] Starting webview...\n";
 // webview("file://" . __DIR__ . "/index.html", "cb_from_webview");
 
 // Example 2: Using custom title
-webview("file://" . __DIR__ . "/index.html", "cb_from_webview", "My Custom PHP WebView");
+// webview("file://" . getcwd() . "/index.html", "cb_from_webview", "My Custom PHP WebView");
 
+// Example 3: Custom title + window icon (4th parameter: path to a PNG/SVG image)
+// The icon is a random icon (helium) copied next to this script: could be an absolute path.
+webview("file://" . __DIR__ . "/index.html", "cb_from_webview", "My Custom PHP WebView", __DIR__ . "/app-icon.png");
 
 echo "[DEBUG] Webview finished.\n";

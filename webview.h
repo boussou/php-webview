@@ -97,6 +97,9 @@ typedef void (*webview_external_invoke_cb_t)(struct webview *w,
 struct webview {
   const char *url;
   const char *title;
+  /* Optional path to an icon file (PNG/SVG/...) loaded by the GTK
+   * backend and shown in the window title bar / taskbar. NULL = none. */
+  const char *icon;
   int width;
   int height;
   int resizable;
@@ -328,6 +331,23 @@ WEBVIEW_API int webview_init(struct webview *w) {
   w->priv.queue = g_async_queue_new();
   w->priv.window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
   gtk_window_set_title(GTK_WINDOW(w->priv.window), w->title);
+
+  if (w->icon != NULL && w->icon[0] != '\0') {
+    GdkPixbuf *icon_pixbuf =
+        gdk_pixbuf_new_from_file_at_size(w->icon, 128, 128, NULL);
+    if (icon_pixbuf != NULL) {
+      /* gtk_window_set_icon() is deprecated in GTK 3 in favour of
+       * themed icon names, but it is the only way to use a custom
+       * image file, which is what we want here. */
+      G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+      gtk_window_set_icon(GTK_WINDOW(w->priv.window), icon_pixbuf);
+      G_GNUC_END_IGNORE_DEPRECATIONS
+      g_object_unref(icon_pixbuf);
+    } else {
+      webview_debug("webview_init(): failed to load icon file: %s\n",
+                    w->icon);
+    }
+  }
 
   if (w->resizable) {
     gtk_window_set_default_size(GTK_WINDOW(w->priv.window), w->width,
@@ -2319,4 +2339,3 @@ WEBVIEW_API void webview_print_log(const char *s) { printf("%s\n", s); }
 #endif
 
 #endif /* WEBVIEW_H */
-
