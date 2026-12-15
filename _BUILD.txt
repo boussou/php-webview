@@ -1,0 +1,22 @@
+
+
+### BUILD (PHP 5.6)
+
+phpize56
+./configure --with-php-config=/usr/bin/php-config56 \
+  CFLAGS="-DWEBVIEW_GTK=1 $(pkg-config --cflags gtk+-3.0 webkit2gtk-4.1)" \
+  LDFLAGS="$(pkg-config --libs gtk+-3.0 webkit2gtk-4.1)"
+make
+
+
+### TEST
+
+php56 -n -dextension=modules/webview.so -f examples/main.php
+php56 -n -dextension=modules/webview.so -f examples/main_with_timer.php
+
+
+### INSTALL
+
+sudo cp modules/webview.so $(php-config56 --extension-dir)
+echo "extension=webview.so" | sudo tee /etc/php56/conf.d/99-webview.ini
+

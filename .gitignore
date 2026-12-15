@@ -14,3 +14,4 @@
 !/examples
 !/examples/**
 /run-tests.php
+!_BUILD.txt

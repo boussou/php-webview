@@ -122,7 +122,7 @@ then the session's AT-SPI accessibility registry is unresponsive and the
 ATK bridge (used by GTK/WebKit) crashes the process. Work around it by
 disabling the bridge:
 
-    NO_AT_BRIDGE=1 php74 -dextension=modules/webview.so -f examples/main.php
+    NO_AT_BRIDGE=1 php56 -dextension=modules/webview.so -f examples/main.php
 
 The proper fix is to restart the session's accessibility bus
 (kill the wedged helpers with `pkill -f at-spi` — D-Bus re-activates
@@ -207,7 +207,7 @@ while (true) {
 Working example: `examples/worker_demo.php` (parent), `examples/worker.php` (worker), `examples/worker_demo.html` (page with a progress bar, a **Start job** button that dispatches through the JS→PHP bridge, and a Ping button). Every worker event is echoed back through the bridge so the terminal log proves the JS ran. Run it with:
 
 ```sh
-php74 -n -d extension=json -d extension=$PWD/modules/webview.so -f examples/worker_demo.php
+php56 -n -d extension=json -d extension=$PWD/modules/webview.so -f examples/worker_demo.php
 ```
 
 Notes:
@@ -267,16 +267,16 @@ php -dextension=modules/webview.so -f examples/main.php
 php -dextension=modules/webview.so -f examples/main_with_timer.php 
 ```
 
-currently on arch it is php74:
+currently on arch it is php56:
 ```sh
-php74 -n -dextension=modules/webview.so -f examples/main.php 
-php74 -n -dextension=modules/webview.so -f examples/main_with_timer.php 
+php56 -n -dextension=modules/webview.so -f examples/main.php 
+php56 -n -dextension=modules/webview.so -f examples/main_with_timer.php 
 ```
 
 To try the system tray example instead:
 
 ```sh
-php74 -n -dextension=modules/webview.so examples/tray_menu.php
+php56 -n -dextension=modules/webview.so examples/tray_menu.php
 ```
 
 The tray icon should appear in your desktop's notification area.
@@ -284,8 +284,8 @@ The tray icon should appear in your desktop's notification area.
 To try the async worker demo instead (it needs the json extension for json_encode):
 
 ```sh
-# in php74 you need to add json extension to have json_encode
-php74 -n -d extension=json -d extension=$PWD/modules/webview.so -f examples/worker_demo.php
+# in php56 you need to add json extension to have json_encode
+php56 -n -d extension=json -d extension=$PWD/modules/webview.so -f examples/worker_demo.php
 ```
 
 # Screenshot
