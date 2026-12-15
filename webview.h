@@ -42,6 +42,10 @@ extern "C" {
 #include <JavaScriptCore/JavaScript.h>
 #include <gtk/gtk.h>
 #include <webkit2/webkit2.h>
+/* sigaction()/SIG_DFL probing and bool for the JSC GC signal setup
+ * below (wv_configure_jsc_gc_signal). */
+#include <signal.h>
+#include <stdbool.h>
 #ifdef HAVE_APPINDICATOR
 #include <libayatana-appindicator/app-indicator.h>
 #endif
@@ -479,6 +483,25 @@ static gboolean tray_window_delete_cb(GtkWidget *widget, GdkEvent *event,
   return TRUE;
 }
 
+/* libayatana-appindicator (the old C API) emits a one-shot deprecation
+ * g_warning() inside app_indicator_new(): "libayatana-appindicator is
+ * deprecated. Please use libayatana-appindicator-glib in newly written
+ * code." The glib replacement exports its menu via org.gtk.Menus instead
+ * of com.canonical.dbusmenu, which the XFCE status-notifier host (and
+ * other dbusmenu-based SNI hosts) do not implement — so we keep the old
+ * library and filter out this single known message instead of porting. */
+static void tray_filter_deprecation_cb(const gchar *domain,
+                                       GLogLevelFlags level,
+                                       const gchar *message,
+                                       gpointer user_data) {
+  (void)user_data;
+  if (message != NULL &&
+      strstr(message, "libayatana-appindicator is deprecated") != NULL) {
+    return; /* swallow the deprecation notice */
+  }
+  g_log_default_handler(domain, level, message, user_data);
+}
+
 static void tray_build_menu(struct webview *w) {
   GList *it;
   GtkWidget *menu = gtk_menu_new();
@@ -545,8 +568,20 @@ WEBVIEW_API void webview_tray_init(struct webview *w, const char *icon) {
     icon_name = w->icon;
   }
 
+  /* Temporarily filter the library's deprecation warning (see
+   * tray_filter_deprecation_cb above); any other message from the
+   * library is still forwarded to the default handler. */
+  guint tray_log_id = g_log_set_handler(
+      "libayatana-appindicator", G_LOG_LEVEL_WARNING,
+      tray_filter_deprecation_cb, NULL);
+  /* The header marks app_indicator_new() as deprecated; we deliberately
+   * keep using it (see tray_filter_deprecation_cb above), so silence the
+   * compile-time -Wdeprecated-declarations warning for this call only. */
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
   tray_indicator = app_indicator_new("php-webview", icon_name,
                                      APP_INDICATOR_CATEGORY_APPLICATION_STATUS);
+  G_GNUC_END_IGNORE_DEPRECATIONS
+  g_log_remove_handler("libayatana-appindicator", tray_log_id);
   if (tray_indicator == NULL) {
     webview_debug(
         "webview_tray_init(): could not create the tray indicator\n");
@@ -700,7 +735,43 @@ static gboolean script_dialog_cb(WebKitWebView *web_view,
   return FALSE;
 }
 
+/* JSConfigureSignalForGC() — exported by libjavascriptcoregtk (declared
+ * in JSC's private JSBasePrivate.h, which distros do not install). It
+ * selects the POSIX signal JavaScriptCore uses to suspend threads for
+ * its signal-based GC, and returns false once JSC has initialized, so
+ * it must be called before any WebKit/JSC code runs.
+ *
+ * Why we need it: PHP's Zend engine installs deferred handlers for
+ * SIGUSR1/SIGUSR2 (among others) on every request — zend_sigs[] in
+ * Zend/zend_signal.c — so by the time WebKit initializes, SIGUSR1
+ * (signal 10, JSC's default) already has a handler: WebKit overrides
+ * it and logs "Overriding existing handler for signal 10. Set
+ * JSC_SIGNAL_FOR_GC if you want WebKit to use a different signal".
+ * The env var is NOT the answer to that message: JSC's options parser
+ * scans every JSC_* env var and logs "ERROR: invalid option" for the
+ * unknown ones, in the UI process and in every child process. We point
+ * JSC at the first free realtime signal instead — SIGRTMIN (34) on
+ * glibc x86-64 (glibc keeps 32/33 for internal use; musl reserves 34
+ * for SIGSYNCCALL, hence probing rather than hardcoding a number). */
+extern bool JSConfigureSignalForGC(int signal);
+
+static void wv_configure_jsc_gc_signal(void) {
+  struct sigaction sa;
+  int sig;
+  for (sig = SIGRTMIN; sig <= SIGRTMAX; ++sig) {
+    if (sigaction(sig, NULL, &sa) == 0 && sa.sa_handler == SIG_DFL) {
+      JSConfigureSignalForGC(sig); /* false only if JSC already ran */
+      return;
+    }
+  }
+  /* No free realtime signal: keep WebKit's SIGUSR1 default. */
+}
+
 WEBVIEW_API int webview_init(struct webview *w) {
+  /* Move JSC's GC thread-suspension signal off SIGUSR1 before any
+   * WebKit/JSC code runs (see wv_configure_jsc_gc_signal above). */
+  wv_configure_jsc_gc_signal();
+
   if (gtk_init_check(0, NULL) == FALSE) {
     return -1;
   }
