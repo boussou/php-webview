@@ -74,6 +74,8 @@ Private memory details from `smaps_rollup` of the PHP process:
   (5.6 ≈ 63 MiB, 7.4 ≈ 66 MiB, 8.5 ≈ 61 MiB private). The ~170 MiB of
   "shared clean" in the PHP process RSS is the mapped GTK/WebKit libraries,
   not per-version overhead.
+  (These default-config numbers are confounded — Xdebug on 7.4 and differing
+  extension counts; superseded by the *Re-measurement* section below.)
 - The idle CLI baseline (~54–57 MiB RSS, mostly shared library mappings) is
   also effectively identical across versions, so webview adds ~60 MiB of
   private memory to the PHP process regardless of version.
@@ -150,3 +152,56 @@ difference, not just "code moved from .so into the binary".
 `.rodata` bytes (file offset `0xc00000`, size `0xca8584`) for the NUL-byte
 share (82.2%), zero-run/stride histograms (dominant string stride: 432 bytes),
 and `strings`/regex counts for the `magic/...` and MIME-type entries.
+
+---
+
+## Re-measurement: without Xdebug, equivalent extension coverage
+
+The first measurement had two confounders: Xdebug was loaded on 7.4 only
+(`/etc/php74/conf.d/40-xdebug.ini`; 5.6 and 8.5 never load it), and the
+default configs loaded different extension counts (48 vs 64 vs 61).
+Two controlled variants were run on `examples/tray_menu.php` (~8 s steady
+state; variant B repeated twice):
+
+### Variant A — default configs, Xdebug removed from 7.4
+
+7.4 ran with a scan dir excluding `40-xdebug.ini` (sanity check: xdebug
+entries in `php -m` went 2 → 0).
+
+| | 5.6 | 7.4 (no xdebug) | 8.5 |
+|---|---|---|---|
+| Extensions loaded | 64 | 61 | 48 |
+| Idle RSS | 55.1 MiB | 56.9 MiB | 52.4 MiB |
+| Webview-run private mem | 61.6 MiB | 63.3 MiB | 60.4 MiB |
+
+Removing Xdebug saved 7.4 ~2.4 MiB private (65.7 → 63.3 MiB); idle RSS
+unchanged.
+
+### Variant B — equivalent coverage
+
+All three ran with `-c empty.ini` plus a controlled `PHP_INI_SCAN_DIR`
+containing only extensions present in all three `php -m` lists (43–46
+loaded each). Residual differences are non-removable built-ins only:
+5.6 keeps `ereg`+`mhash`, 8.5 keeps `lexbor`+`random`+`uri`; 7.4 has
+nothing extra.
+
+| | 5.6 | 7.4 | 8.5 |
+|---|---|---|---|
+| Extensions loaded | 45 | 43 | 46 |
+| Idle RSS (run 1 / run 2) | 48.6 / 48.8 MiB | 50.4 / 50.5 MiB | 51.8 / 51.9 MiB |
+| Webview private mem (run 1 / run 2) | 56.9 / 59.2 MiB | 56.7 / 56.8 MiB | 61.4 / 59.8 MiB |
+
+### Conclusion
+
+With coverage equivalent and Xdebug out of the picture, **PHP 8.5 is the
+heaviest**, not the lightest: ~3–4 MiB more private memory than 7.4 (~6%)
+and the highest idle baseline (~52 MiB vs ~49–50 MiB), consistently across
+both runs. The initial "8.5 leanest" impression was an artifact of the
+default configs — 8.5 simply loaded fewer extensions (48 vs 64 vs 61).
+Run-to-run variance is ~±2 MiB, so treat the gaps as small.
+
+### Note
+
+`examples/tray_menu.php` and `examples/app-icon.png` had been deleted from
+the working tree (they were untracked); both were restored from git history
+(commit `c2d6f2c`) to run these measurements.
