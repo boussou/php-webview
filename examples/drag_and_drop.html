@@ -1,0 +1,138 @@
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { font-family: sans-serif; margin: 20px; }
+  #dropzone {
+    padding: 40px; text-align: center;
+    border: 3px dashed #888; border-radius: 12px; color: #666;
+  }
+  #dropzone.over { background: #dfe8ff; border-color: #36c; color: #36c; }
+  #log div {
+    margin: 8px 0; padding: 10px; border-radius: 8px;
+    background: #efe; border: 1px solid #9c9;
+    font-family: monospace; font-size: 13px; white-space: pre-wrap;
+    word-break: break-all;
+  }
+  #log div.php { background: #efe8ff; border-color: #c9c; }
+</style>
+<script language="javascript">
+/* Drag & drop example: just displays the paths received from a drop,
+ * and forwards them to PHP via window.external.invoke().
+ *
+ * Mirrors the handler pattern used in the main app. */
+
+function log(msg, isPhp) {
+  var d = document.createElement('div');
+  if (isPhp) d.className = 'php';
+  d.textContent = msg;
+  document.getElementById('log').appendChild(d);
+}
+
+/* Drag & drop images onto the window: without a handler the browser
+ * navigates to the dropped file, replacing the whole page. Registered
+ * FIRST (capture phase, before any other statement can fail).
+ * WebKitGTK may report an external file drop as "text/uri-list" instead
+ * of "Files", so both types count as a file drag. */
+function isFileDrag(e) {
+  var dt = e.dataTransfer;
+  if (!dt) { return false; }
+  var types = dt.types ? Array.prototype.slice.call(dt.types) : [];
+  return types.indexOf('Files') !== -1 || types.indexOf('text/uri-list') !== -1;
+}
+
+['dragenter', 'dragover'].forEach(function (evt) {
+  window.addEventListener(evt, function (e) {
+    if (isFileDrag(e)) {
+      e.preventDefault();
+      if (e.stopPropagation) { e.stopPropagation(); }
+      document.getElementById('dropzone').classList.add('over');
+    }
+  }, true);
+});
+
+window.addEventListener('drop', function (e) {
+  document.getElementById('dropzone').classList.remove('over');
+  if (!isFileDrag(e)) { return; }
+  e.preventDefault();
+  if (e.stopPropagation) { e.stopPropagation(); }
+
+  var dt = e.dataTransfer;
+  var files = dt.files;
+  if (files && files.length) {
+    log('[js] drop received : ' + files.length + ' file(s)');
+    Array.prototype.slice.call(files).forEach(function (f) {
+      displayPath(f.name);
+      invoke({ action: 'drop', name: f.name, size: f.size, path: null });
+    });
+    return;
+  }
+
+  /* WebKitGTK path: external file drops arrive as a "text/uri-list" of
+   * file:// URIs, and a file:// page cannot read local paths itself —
+   * hand the URIs to PHP. getData() must be called synchronously inside
+   * the drop event. */
+  var uris = (dt.getData('text/uri-list') || '')
+    .split(/\r?\n/)
+    .filter(function (u) { return u && u.charAt(0) !== '#'; });
+
+  /* WebKitGTK bug workaround: this webview build hands the page an EMPTY
+   * DataTransfer for external drops (types lists text/uri-list but
+   * getData() returns ""), while the URIs are intact at the GTK level.
+   * The php_webview74 extension captures them in its drag-data-received
+   * handler and stashes them in window.__nativeDropUris; consume here. */
+  if (!uris.length && window.__nativeDropUris && window.__nativeDropUris.length) {
+    uris = window.__nativeDropUris;
+    window.__nativeDropUris = null;
+    log('[js] drop via native capture');
+  }
+
+  log('[js] drop received : ' + uris.length + ' uri(s)');
+  uris.forEach(function (uri) {
+    displayPath(uri);
+    invoke({ action: 'drop', path: uri });
+  });
+}, true);
+
+/* Send one message to the PHP callback. */
+function invoke(obj) {
+  if (window.external && window.external.invoke) {
+    try {
+      window.external.invoke(JSON.stringify(obj));
+      return true;
+    } catch (e) {
+      log('[js] invoke failed: ' + e.message);
+      return false;
+    }
+  }
+  log('[js] window.external.invoke is not available (not running inside ' +
+      'php_webview?)');
+  return false;
+}
+
+/* Display a received path/uri. file:// URIs are decoded for readability;
+ * the raw string is still what PHP receives. */
+function displayPath(uri) {
+  var shown = uri;
+  if (/^file:\/\//i.test(uri)) {
+    shown = decodeURIComponent(uri.replace(/^file:\/\/\/?/i, '/'));
+  }
+  log(shown);
+}
+
+/* Called back from PHP (via webview_eval / the callback's return value). */
+function phpReply(msg) {
+  log('[php] ' + msg, true);
+}
+</script>
+</head>
+<body>
+<h1>Drag &amp; Drop Demo</h1>
+<div id="dropzone">Drop files here (from this window or your file manager)</div>
+<div id="log"></div>
+<script>
+log('Ready. Drop files onto this window; received paths are displayed below ' +
+    'and forwarded to PHP.');
+</script>
+</body>
+</html>
