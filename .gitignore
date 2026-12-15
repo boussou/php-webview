@@ -10,7 +10,11 @@
 !.gitignore
 !LICENSE
 !README.md
+!footprint_comparison.md
+!engine_bench.*
+!php-js-bridge-info.md
 !*.png
 !/examples
 !/examples/**
+!_BUILD.txt
 /run-tests.php

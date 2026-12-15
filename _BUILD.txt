@@ -1,0 +1,25 @@
+
+# BUILD  (PHP 7.4)
+
+phpize74
+./configure --with-php-config=/usr/bin/php-config74 \
+./configure CFLAGS="-DWEBVIEW_GTK=1 `pkg-config --cflags --libs gtk+-3.0 webkit2gtk-4.1`"
+
+Full :
+
+phpize74
+./configure --with-php-config=/usr/bin/php-config74 \
+  CFLAGS="-DWEBVIEW_GTK=1 $(pkg-config --cflags gtk+-3.0 webkit2gtk-4.1)" \
+  LDFLAGS="$(pkg-config --libs gtk+-3.0 webkit2gtk-4.1)"
+make
+
+### TEST 
+
+
+php74 -dextension=modules/webview.so -f main.php
+
+### INSTALL 
+
+sudo cp modules/webview.so  /usr/lib/php74/modules
+echo "extension=webview.so" | sudo tee /etc/php74/conf.d/99-webview.ini
+
