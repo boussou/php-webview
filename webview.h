@@ -339,6 +339,66 @@ static gboolean webview_context_menu_cb(WebKitWebView *webview,
   return TRUE;
 }
 
+#if defined(WEBVIEW_GTK)
+/* WebKitGTK hands external file drops to the page with an EMPTY
+ * DataTransfer (the drop event lists the "text/uri-list" type but
+ * getData() returns ""), while the GTK-level selection data is intact
+ * — the default drop action (navigate to the dropped file) proves the
+ * URI is known natively. Capture the uri-list here and stash it for
+ * the page as window.__nativeDropUris; the page's drop handler falls
+ * back to it when getData() comes up empty. Evaluation is async on
+ * purpose: never spin the main loop from inside a signal handler. */
+static void webview_drag_data_received_cb(GtkWidget *widget,
+                                          GdkDragContext *context, gint x,
+                                          gint y, GtkSelectionData *data,
+                                          guint info, guint time,
+                                          gpointer arg) {
+  (void)widget;
+  (void)context;
+  (void)x;
+  (void)y;
+  (void)info;
+  (void)time;
+  struct webview *w = (struct webview *)arg;
+  if (data == NULL || w->priv.webview == NULL || w->priv.ready == 0) {
+    return;
+  }
+  if (gtk_selection_data_get_target(data) !=
+      gdk_atom_intern_static_string("text/uri-list")) {
+    return;
+  }
+  gchar **uris = gtk_selection_data_get_uris(data);
+  if (uris == NULL) {
+    return;
+  }
+  GString *js = g_string_new("window.__nativeDropUris=[");
+  for (gchar **u = uris; *u != NULL; u++) {
+    if (*u != uris) {
+      g_string_append_c(js, ',');
+    }
+    g_string_append_c(js, '"');
+    /* URIs are percent-encoded (pure ASCII); escape for a JS literal */
+    int n = webview_js_encode(*u, NULL, 0);
+    char *esc = (char *)g_new0(char, n + 4);
+    webview_js_encode(*u, esc, n + 4);
+    g_string_append(js, esc);
+    g_free(esc);
+    g_string_append_c(js, '"');
+  }
+  g_string_append(js, "];");
+  g_strfreev(uris);
+#if WEBKIT_CHECK_VERSION(2, 40, 0)
+  webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(w->priv.webview),
+                                      js->str, -1, NULL, NULL, NULL, NULL,
+                                      NULL);
+#else
+  webkit_web_view_run_javascript(WEBKIT_WEB_VIEW(w->priv.webview), js->str,
+                                 NULL, NULL, NULL);
+#endif
+  g_string_free(js, TRUE);
+}
+#endif /* WEBVIEW_GTK */
+
 #if defined(HAVE_APPINDICATOR)
 /* ------------------------------------------------------------------ */
 /* System tray menu (Ayatana AppIndicator / StatusNotifierItem).      */
@@ -731,6 +791,8 @@ WEBVIEW_API int webview_init(struct webview *w) {
   
   g_signal_connect(G_OBJECT(w->priv.webview), "load-changed",
                    G_CALLBACK(webview_load_changed_cb), w);
+  g_signal_connect(G_OBJECT(w->priv.webview), "drag-data-received",
+                   G_CALLBACK(webview_drag_data_received_cb), w);
   gtk_container_add(GTK_CONTAINER(w->priv.scroller), w->priv.webview);
 
   if (w->debug) {
