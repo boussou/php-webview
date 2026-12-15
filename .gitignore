@@ -16,3 +16,4 @@
 !*.png
 !/examples
 !/examples/**
+!_BUILD.txt
