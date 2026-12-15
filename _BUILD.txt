@@ -2,7 +2,6 @@
 
 phpize
 ./configure --enable-webview CFLAGS="-DWEBVIEW_GTK=1 `pkg-config --cflags --libs gtk+-3.0 webkit2gtk-4.1`"
-make
 
 # the generated Makefile doesn't track webview.h as a dependency : fix it
 sed -i 's|^webview\.lo: .*webview\.c$|& webview.h php_webview.h|' Makefile Makefile.objects   # see note below
