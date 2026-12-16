@@ -12,6 +12,7 @@ This repository makes WebView available as a PHP extension.  The extension provi
 
 - `webview($url, $callback[, $title[, $icon[, $width, $height]]])` — opens the window and runs the blocking main loop.
 - `webview_eval($js)` — evaluates JavaScript in the page. Fire-and-forget (async): it never blocks the loop, and WebKit executes the calls in order.
+- `webview_set_title($title)` — changes the window title while the loop is running.
 - `webview_set_timer($callback, $interval_ms)` — calls a PHP function from the main loop at a fixed interval; a string returned by the callback is evaluated as JS.
 - `webview_watch($stream, $callback)` / `webview_unwatch($stream)` — wakes the main loop when a PHP stream (typically a `proc_open()` pipe) becomes readable and runs the PHP callback. The callback receives `($cond, $fd)` where `$cond` is a normalized bitmask (readable=1, prior=2, error=4, hangup/EOF=8, nval=16) — stable across glib versions, since glib ≥ 2.90 redefined `GIOCondition` as raw poll bits.
 
@@ -46,7 +47,7 @@ webview($url, "cb_from_webview", "My App", "/path/to/icon.png", 1024, 768);
 //      url      callback          title        icon (optional)  width  height
 ```
 
-- 3rd parameter: window title (default: "Webview on PHP").
+- 3rd parameter: window title (default: "PHP Application").
 - 4th parameter: path to an image file (PNG, SVG, ...) used as the window icon
   (title bar / taskbar). On Linux the GTK backend loads it with GDK-Pixbuf;
   on the other platforms the parameter is currently ignored. If the file is
@@ -55,6 +56,20 @@ webview($url, "cb_from_webview", "My App", "/path/to/icon.png", 1024, 768);
   Omit them or pass `0` to keep the defaults. On Linux/GTK the size is the
   window's default (resizable) size; on Windows and macOS it sets the
   startup window rect.
+
+The title can also be changed while the window is open:
+
+```php
+webview_set_title("My App — new title");
+```
+
+On Linux the desktop panel groups windows by their `WM_CLASS`, which is
+derived from the title passed to `webview()` (lowercased ASCII
+alphanumerics and `-`, e.g. "My App!" → `my-app`). Applications with
+different titles therefore get separate taskbar buttons instead of being
+merged into one group. `WM_CLASS` is set when the window is created: a
+later `webview_set_title()` updates the title bar but not the grouping
+key. An empty title falls back to the `php-webview` class.
 
 ### JavaScript dialogs (Linux/GTK)
 
