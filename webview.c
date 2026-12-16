@@ -76,13 +76,14 @@ long get_current_time_ms();
 // PHP function declarations
 PHP_FUNCTION(webview);
 PHP_FUNCTION(webview_eval);
+PHP_FUNCTION(webview_set_title);
 PHP_FUNCTION(webview_set_timer);
 PHP_FUNCTION(webview_tray);
 PHP_FUNCTION(webview_watch);
 PHP_FUNCTION(webview_unwatch);
 
 struct webview wv = {
-    .title = "Webview on PHP",
+    .title = "PHP Application",
     .url = "data:text/html,%3C%21doctype%20html%3E%3Chtml%3E%3Cbody%3EHello%20World%3C%2Fbody%3E%3C%2Fhtml%3E",
     .width = 800,
     .height = 600,
@@ -218,6 +219,10 @@ ZEND_BEGIN_ARG_INFO(arginfo_webview_eval, 0)
   ZEND_ARG_INFO(0, script)
 ZEND_END_ARG_INFO()
 
+ZEND_BEGIN_ARG_INFO(arginfo_webview_set_title, 0)
+  ZEND_ARG_INFO(0, title)
+ZEND_END_ARG_INFO()
+
 ZEND_BEGIN_ARG_INFO(arginfo_webview_set_timer, 0)
   ZEND_ARG_INFO(0, callback)
   ZEND_ARG_INFO(0, interval_ms)
@@ -240,6 +245,7 @@ ZEND_END_ARG_INFO()
 static zend_function_entry webview_functions[] = {
     PHP_FE(webview, arginfo_webview)
     PHP_FE(webview_eval, arginfo_webview_eval)
+    PHP_FE(webview_set_title, arginfo_webview_set_title)
     PHP_FE(webview_set_timer, arginfo_webview_set_timer)
     PHP_FE(webview_tray, arginfo_webview_tray)
     PHP_FE(webview_watch, arginfo_webview_watch)
@@ -359,8 +365,8 @@ PHP_FUNCTION(webview)
   }
 #endif
 
-  // To change window title
-  //webview_set_title(&wv, "New title");
+  /* The window title can be changed at runtime from PHP with
+   * webview_set_title("New title"); */
 
   int blocking = 1;
 
@@ -389,6 +395,42 @@ PHP_FUNCTION(webview_eval)
   ZEND_PARSE_PARAMETERS_END();
 
   php_webview_eval(script);
+}
+
+/* Change the window title while the loop is running.
+ *
+ *   webview_set_title(string $title)
+ *
+ * Also refreshes the title stored in struct webview (used e.g. for the
+ * script-dialog titles). On Linux/GTK the taskbar grouping key (WM_CLASS)
+ * is derived from the title when the window is created, so a later title
+ * change updates the title bar but not the grouping — see webview_init(). */
+PHP_FUNCTION(webview_set_title)
+{
+  char *title = NULL;
+  size_t title_len = 0;
+
+  ZEND_PARSE_PARAMETERS_START(1, 1)
+    Z_PARAM_STRING(title, title_len)
+  ZEND_PARSE_PARAMETERS_END();
+
+  if (!wv_running) {
+    php_error_docref(NULL, E_WARNING,
+                     "webview_set_title(): no webview running "
+                     "(call webview() first)");
+    RETURN_FALSE;
+  }
+
+  /* Keep a private NUL-terminated copy: struct webview must never
+   * reference zval buffers owned by the function frame. */
+  if (title_alloc != NULL) {
+    efree(title_alloc);
+  }
+  title_alloc = estrdup(title);
+  wv.title = title_alloc;
+
+  webview_set_title(&wv, title_alloc);
+  RETURN_TRUE;
 }
 
 void my_cb(struct webview *w, const char *arg) {

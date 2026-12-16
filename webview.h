@@ -767,6 +767,48 @@ static void wv_configure_jsc_gc_signal(void) {
   /* No free realtime signal: keep WebKit's SIGUSR1 default. */
 }
 
+/* Derive a WM_CLASS-safe slug from the window title so that different
+ * PHP webview applications get distinct taskbar groups: desktop panels
+ * (XFCE window buttons via libwnck, GNOME dash, ...) group windows by
+ * WM_CLASS, so a single fixed class for every app would merge them into
+ * one taskbar button. Lowercased ASCII alphanumerics, '-' as a separator
+ * (max 40 chars); empty/all-punctuation titles fall back to
+ * "php-webview". */
+static char *webview_title_slug(const char *title) {
+  GString *slug = g_string_sized_new(16);
+  int last_dash = 1; /* suppress leading '-' */
+  const char *p;
+
+  if (title != NULL) {
+    for (p = title; *p != '\0'; p++) {
+      if (slug->len >= 40) {
+        break;
+      }
+      if (g_ascii_isalnum((guchar)*p)) {
+        g_string_append_c(slug, g_ascii_tolower((guchar)*p));
+        last_dash = 0;
+      } else if (!last_dash) {
+        g_string_append_c(slug, '-');
+        last_dash = 1;
+      }
+    }
+  }
+  /* Trim trailing '-' separators (g_string_truncate keeps the NUL
+   * terminator correct; adjusting slug->len alone would not). */
+  {
+    gsize l = slug->len;
+    while (l > 0 && slug->str[l - 1] == '-') {
+      l--;
+    }
+    g_string_truncate(slug, l);
+  }
+  if (slug->len == 0) {
+    g_string_free(slug, TRUE);
+    return g_strdup("php-webview");
+  }
+  return g_string_free(slug, FALSE);
+}
+
 WEBVIEW_API int webview_init(struct webview *w) {
   /* Move JSC's GC thread-suspension signal off SIGUSR1 before any
    * WebKit/JSC code runs (see wv_configure_jsc_gc_signal above). */
@@ -782,17 +824,31 @@ WEBVIEW_API int webview_init(struct webview *w) {
   w->priv.window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
   gtk_window_set_title(GTK_WINDOW(w->priv.window), w->title);
 
-  /* Distinctive WM_CLASS so desktop panels keep the window icon set
-   * below. Panels (e.g. XFCE's window buttons, via libwnck) resolve a
-   * window's icon by WM_CLASS through the icon theme first; PHP's
-   * default class "php"/"Php" matches a php.svg icon in common themes
-   * (Numix & co.), which then replaces the _NET_WM_ICON we set here
-   * with the PHP logo in the taskbar. A class that matches nothing in
-   * the theme lets the explicit window icon win. */
-  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
-  gtk_window_set_wmclass(GTK_WINDOW(w->priv.window),
-                         "php-webview", "Php-webview");
-  G_GNUC_END_IGNORE_DEPRECATIONS
+  /* Distinctive per-app WM_CLASS derived from the window title.
+   *
+   * Desktop panels group windows by WM_CLASS: a fixed class such as
+   * "php-webview" merges every PHP webview app into a single taskbar
+   * button. A title-derived class keeps each app separate. It must
+   * still not match an icon in the icon theme: PHP's default class
+   * "php"/"Php" matches php.svg shipped by common themes (Numix &
+   * co.), which then replaces the explicit _NET_WM_ICON we set below
+   * with the PHP logo in the taskbar. An arbitrary title slug matches
+   * no theme icon, so the window icon wins.
+   *
+   * Note: panels read WM_CLASS when the window is mapped, so a later
+   * webview_set_title() changes the title bar but not the grouping. */
+  {
+    char *slug = webview_title_slug(w->title);
+    char *klass = g_strdup(slug);
+    if (klass[0] != '\0') {
+      klass[0] = g_ascii_toupper((guchar)klass[0]);
+    }
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+    gtk_window_set_wmclass(GTK_WINDOW(w->priv.window), slug, klass);
+    G_GNUC_END_IGNORE_DEPRECATIONS
+    g_free(slug);
+    g_free(klass);
+  }
 
   if (w->icon != NULL && w->icon[0] != '\0') {
     GdkPixbuf *icon_pixbuf =
