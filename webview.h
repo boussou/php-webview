@@ -42,10 +42,15 @@ extern "C" {
 #include <JavaScriptCore/JavaScript.h>
 #include <gtk/gtk.h>
 #include <webkit2/webkit2.h>
+/* GDBus: the tray code probes the session bus for a StatusNotifierItem
+ * host (tray_sni_host_present() below). */
+#include <gio/gio.h>
 /* sigaction()/SIG_DFL probing and bool for the JSC GC signal setup
  * below (wv_configure_jsc_gc_signal). */
 #include <signal.h>
 #include <stdbool.h>
+/* access()/R_OK for the XEmbed tray icon fallback check. */
+#include <unistd.h>
 #ifdef HAVE_APPINDICATOR
 #include <libayatana-appindicator/app-indicator.h>
 #endif
@@ -417,6 +422,9 @@ static AppIndicator *tray_indicator = NULL;
 static GtkWidget *tray_menu = NULL;
 static GList *tray_items = NULL; /* of struct tray_item */
 static struct webview *tray_w = NULL;
+/* XEmbed fallback icon, used when no StatusNotifierItem host exists
+ * (see webview_tray_init_xembed below). */
+static GtkStatusIcon *tray_status_icon = NULL;
 
 static void tray_free_items(void) {
   GList *it;
@@ -459,11 +467,60 @@ static void tray_toggle_cb(GtkMenuItem *item, gpointer arg) {
  * "activate" signal. Connecting a handler is also what prevents
  * the panel from falling back to popping up the menu instead. */
 static void tray_icon_activate_cb(AppIndicator *indicator, gint x, gint y,
-                                  gpointer arg) {
+                                   gpointer arg) {
   (void)indicator;
   (void)x;
   (void)y;
   tray_toggle_window((struct webview *)arg);
+}
+
+/* True when a StatusNotifierItem host (org.kde.StatusNotifierWatcher)
+ * owns its well-known name on the session bus. When no host is present,
+ * the ayatana library falls back to its own GtkStatusIcon, whose
+ * left-click pops the menu and never emits the "activate" signal the
+ * toggle above relies on (status_icon_activate() in app-indicator.c),
+ * so the tray init picks its own status icon instead. */
+static gboolean tray_sni_host_present(void) {
+  GDBusConnection *bus;
+  GVariant *reply;
+  gboolean present = FALSE;
+
+  bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+  if (bus == NULL) {
+    return FALSE;
+  }
+  reply = g_dbus_connection_call_sync(
+      bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+      "org.freedesktop.DBus", "GetNameOwner",
+      g_variant_new("(s)", "org.kde.StatusNotifierWatcher"),
+      G_VARIANT_TYPE("(s)"), G_DBUS_CALL_FLAGS_NONE, 2000, NULL, NULL);
+  /* An error reply (NameHasNoOwner) means no watcher is registered. */
+  if (reply != NULL) {
+    present = TRUE;
+    g_variant_unref(reply);
+  }
+  g_object_unref(bus);
+  return present;
+}
+
+/* Left-click on the XEmbed status icon: toggle the window, the same
+ * behaviour the SNI Activate() path gives on StatusNotifierItem hosts. */
+static void tray_status_icon_activate_cb(GtkStatusIcon *icon, gpointer arg) {
+  (void)icon;
+  tray_toggle_window((struct webview *)arg);
+}
+
+/* Right-click on the XEmbed status icon: pop the tray menu. */
+static void tray_status_icon_popup_cb(GtkStatusIcon *icon, guint button,
+                                      guint activate_time, gpointer arg) {
+  (void)arg;
+  if (tray_menu == NULL) {
+    return;
+  }
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  gtk_menu_popup(GTK_MENU(tray_menu), NULL, NULL,
+                 gtk_status_icon_position_menu, icon, button, activate_time);
+  G_GNUC_END_IGNORE_DEPRECATIONS
 }
 
 static void tray_quit_cb(GtkMenuItem *item, gpointer arg) {
@@ -551,16 +608,76 @@ WEBVIEW_API void webview_tray_set_items(struct webview *w, char **labels,
     ti->action = g_strdup(actions[i]);
     tray_items = g_list_append(tray_items, ti);
   }
-  if (tray_indicator != NULL && tray_w != NULL) {
+  if ((tray_indicator != NULL || tray_status_icon != NULL) && tray_w != NULL) {
     tray_build_menu(tray_w);
+  }
+}
+
+/* XEmbed tray (no StatusNotifierItem host, e.g. the XFCE "systray" panel
+ * plugin): our own GtkStatusIcon, so left-click toggles the window and
+ * right-click pops the menu. The ayatana library's own fallback icon
+ * cannot be used for that: its left-click pops the menu and it never
+ * emits the AppIndicator "activate" signal. */
+static void webview_tray_init_xembed(struct webview *w, const char *icon) {
+  const char *icon_file = NULL;
+  const char *title = (w->title != NULL && w->title[0] != '\0')
+                          ? w->title
+                          : "PHP Application";
+
+  if (icon != NULL && icon[0] != '\0') {
+    icon_file = icon;
+  } else if (w->icon != NULL && w->icon[0] != '\0') {
+    icon_file = w->icon;
+  }
+
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  tray_status_icon = gtk_status_icon_new();
+  if (tray_status_icon != NULL) {
+    g_object_ref_sink(tray_status_icon);
+    gtk_status_icon_set_name(tray_status_icon, "php-webview");
+    if (icon_file != NULL && access(icon_file, R_OK) == 0) {
+      gtk_status_icon_set_from_file(tray_status_icon, icon_file);
+    } else {
+      gtk_status_icon_set_from_icon_name(tray_status_icon,
+                                         "application-default-icon");
+    }
+    gtk_status_icon_set_title(tray_status_icon, title);
+    gtk_status_icon_set_tooltip_text(tray_status_icon, title);
+    gtk_status_icon_set_visible(tray_status_icon, TRUE);
+  }
+  G_GNUC_END_IGNORE_DEPRECATIONS
+  if (tray_status_icon == NULL) {
+    webview_debug("webview_tray_init(): could not create the status icon\n");
+    return;
+  }
+
+  g_signal_connect(tray_status_icon, "activate",
+                   G_CALLBACK(tray_status_icon_activate_cb), w);
+  g_signal_connect(tray_status_icon, "popup-menu",
+                   G_CALLBACK(tray_status_icon_popup_cb), w);
+  tray_w = w;
+  tray_build_menu(w);
+
+  /* Closing the window now hides it to the tray instead of quitting. */
+  if (w->priv.window != NULL) {
+    g_signal_connect(w->priv.window, "delete-event",
+                     G_CALLBACK(tray_window_delete_cb), w);
   }
 }
 
 WEBVIEW_API void webview_tray_init(struct webview *w, const char *icon) {
   const char *icon_name = "application-default-icon";
 
-  if (tray_indicator != NULL) {
+  if (tray_indicator != NULL || tray_status_icon != NULL) {
     return; /* already initialised */
+  }
+
+  if (!tray_sni_host_present()) {
+    /* No StatusNotifierItem host on the session bus: use the XEmbed
+     * status icon path instead of the ayatana library (whose fallback
+     * would pop the menu on left-click and never toggle the window). */
+    webview_tray_init_xembed(w, icon);
+    return;
   }
   if (icon != NULL && icon[0] != '\0') {
     icon_name = icon;

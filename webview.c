@@ -569,7 +569,11 @@ PHP_FUNCTION(webview_set_timer)
 }
 
 // PHP function to set up the system tray menu (GTK backend, requires
-// libayatana-appindicator3 at build time).
+// libayatana-appindicator3 at build time). Two tray hosts are supported:
+// StatusNotifierItem (KDE/GNOME, and XFCE's "Status Notifier" plugin) via
+// ayatana, and legacy XEmbed systray hosts (e.g. the XFCE "systray" panel
+// plugin) via a built-in GtkStatusIcon fallback. In both cases left-click
+// toggles the window and right-click opens the menu.
 //
 //   webview_tray(?string $icon, array $items)
 //

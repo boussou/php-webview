@@ -4,8 +4,10 @@
 //
 // Requires the extension to be built with libayatana-appindicator3
 // (auto-detected via pkg-config; see the "System tray menu" section
-// in README.md). On XFCE/GNOME/KDE the icon appears in the notification
-// area (StatusNotifierItem).
+// in README.md). The icon appears in StatusNotifierItem hosts (KDE/GNOME,
+// XFCE's "Status Notifier" plugin) and, as a fallback, in legacy XEmbed
+// systray hosts (e.g. the XFCE "systray" panel plugin). Left-click
+// toggles the window; right-click opens the menu.
 
 function cb_from_webview($arg) {
   // Same JS -> PHP -> JS bridge as main.php; the tray example does not
