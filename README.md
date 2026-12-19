@@ -92,13 +92,21 @@ pkg-config; on Debian/Ubuntu install the `libayatana-appindicator3-0.1`
 dev package and rebuild to enable it. Without it, `webview_tray()`
 simply emits a warning.
 
-The desktop must also run a StatusNotifier host for the icon to appear:
-KDE and GNOME (with the AppIndicator extension) provide one; XFCE needs
-the "Status Notifier" panel plugin (e.g. the `xfce4-statusnotifier-plugin`
-package on Debian/Ubuntu, or build it from
-https://gitlab.xfce.org/panel-plugins/xfce4-statusnotifier-plugin with
-`./autogen.sh && ./configure --prefix=/usr --enable-maintainer-mode &&
-make && sudo make install`, then add it via Panel Preferences → Items).
+The icon appears in whichever tray host the desktop provides:
+
+- **StatusNotifierItem** (KDE, GNOME with the AppIndicator extension, or
+  XFCE's "Status Notifier" panel plugin — e.g. the
+  `xfce4-statusnotifier-plugin` package on Debian/Ubuntu, or build it from
+  https://gitlab.xfce.org/panel-plugins/xfce4-statusnotifier-plugin with
+  `./autogen.sh && ./configure --prefix=/usr --enable-maintainer-mode &&
+  make && sudo make install`, then add it via Panel Preferences → Items):
+  the extension registers a StatusNotifierItem through ayatana.
+- **Legacy XEmbed systray** (e.g. the XFCE "systray" panel plugin): when no
+  StatusNotifierItem host is found on the session bus, the extension falls
+  back to its own GtkStatusIcon, which embeds in XEmbed hosts the same way.
+
+In both modes the click behaviour is the same: **left-click toggles the
+window**, **right-click opens the menu**.
 
 ```php
 webview_tray("/path/to/tray-icon.png", [
